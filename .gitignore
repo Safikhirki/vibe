@@ -1,0 +1,11 @@
+# Environment secrets (never commit database passwords or JWT secrets)
+.env
+.env.*
+!.env.example
+
+# Dependencies & build artifacts
+node_modules/
+dist/
+
+# Local PostgreSQL cluster data & runtime state
+data/

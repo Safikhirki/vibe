@@ -1,0 +1,25 @@
+@import "tailwindcss";
+
+@theme {
+  --color-vibe: #8A2BE2;
+  --color-indigo: #4B0082;
+  --color-lime: #CCFF00;
+  --color-ink: #0A0A0A;
+  --color-paper: #F5F5F5;
+  --font-sans: "Inter", sans-serif;
+  --font-display: "Plus Jakarta Sans", sans-serif;
+}
+
+@layer base {
+  :root { font-family: Inter, sans-serif; color: #0A0A0A; background: white; font-synthesis: none; }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; min-width: 320px; }
+  button, input, select, textarea { font: inherit; }
+  button { cursor: pointer; }
+  a { color: inherit; text-decoration: none; }
+}
+.gradient-vibe { background: linear-gradient(125deg, #A62CF2 0%, #7A19D2 48%, #4B0082 100%); }
+.hero-orb { background: radial-gradient(circle at 30% 25%, #fff9, #fff0 40%), linear-gradient(145deg,#d9a2ff,#6e17b7); box-shadow: inset -25px -30px 55px #31005d55, 0 40px 80px #26004b66; }
+.product-shadow { filter: drop-shadow(0 22px 16px #21003b30); }
+::selection { background: #CCFF00; color: #0A0A0A; }
