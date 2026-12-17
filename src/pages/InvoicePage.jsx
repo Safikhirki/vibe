@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { Printer, ArrowLeft } from "lucide-react";
 import { apiFetch, money, PAYMENT_LABELS } from "../api";

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import { useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ShieldCheck, CheckCircle2 } from "lucide-react";
 import { apiFetch, money } from "../api";

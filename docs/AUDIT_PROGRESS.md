@@ -55,3 +55,15 @@ Repository-wide audit progress for numbered items. Items 1-6 and final self-audi
 - Stray markdown link-text scan found no ](mailto: or ](http patterns.
 - Bank Transfer hidden unless VITE_ENABLE_BANK_TRANSFER=true and server rejects unless ENABLE_BANK_TRANSFER=true.
 - Evidence: npm test passed 27/27 in the local environment.
+
+## Group B - tests and CI
+- Status: implemented and locally validated.
+- npm test runs pricing, stock, COD OTP, payments, migrations and API tests sequentially and is non-zero on failures.
+- ESLint config covers server and src; npm run lint passed.
+- CI PostgreSQL service, migrations, test, lint, audit and build are configured.
+- Evidence: npm test 27/27 passed; npm run lint passed; npm run build passed.
+
+## Group C - environment/dead code
+- Status: done.
+- Added usable throwaway DB names to .env.example and kept feature/payment variables documented.
+- Dead-code/TODO/HACK scan found no repository TODO/FIXME/HACK markers in server/src.

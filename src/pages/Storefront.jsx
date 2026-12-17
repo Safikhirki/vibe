@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   ArrowUpRight,
@@ -345,7 +345,6 @@ export function Shop() {
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected, sort, debouncedQuery]);
 
   const loadMore = async () => {
@@ -836,7 +835,6 @@ export function Wishlist() {
         return next;
       })
     );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wishKey, products]);
   const list = wishlist
     .map((id) => products.find((p) => p.id === id) || fetched[id])
