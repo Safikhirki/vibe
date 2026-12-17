@@ -2,12 +2,15 @@ import "./env.js";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import * as Sentry from "@sentry/node";
 import express from "express";
+import multer from "multer";
 import {
   pool,
   initDatabase,
   queryProducts,
   getProductById,
+  getRelatedProducts,
   listProductsForAdmin,
   evaluatePromo,
   redeemPromo,
@@ -22,6 +25,7 @@ import {
   revokeSessionFamily,
   revokeAllUserSessions,
   issueOneTimeAuthToken,
+  calculateShippingFee,
 } from "./db.js";
 import {
   REFRESH_COOKIE_NAME,
@@ -54,7 +58,23 @@ import {
 import {
   sendVerificationEmail,
   sendPasswordResetEmail,
+  sendOrderConfirmationEmail,
+  sendOrderStatusEmail,
+  sendBackInStockEmail,
+  queueEmailNonBlocking,
 } from "./mailer.js";
+import {
+  processAndUploadProductImage,
+  LOCAL_UPLOADS_DIR,
+} from "./storage.js";
+import {
+  GATEWAY_METHODS,
+  createGatewayCheckoutSession,
+  verifyGatewayWebhook,
+  computeHmacHex,
+  getGatewayWebhookSecret,
+  isGatewayConfigured,
+} from "./payments.js";
 import {
   recordAuditLog,
   listAuditLogs,
@@ -124,11 +144,36 @@ import {
   createPromoBodySchema,
   updatePromoBodySchema,
   adminAuditLogsQuerySchema,
+  codRequestOtpSchema,
+  codVerifyOtpSchema,
+  paymentSessionBodySchema,
+  cancelOrderBodySchema,
+  orderRequestBodySchema,
+  adminOrderRequestUpdateSchema,
+  shippingQuoteQuerySchema,
+  invoiceQuerySchema,
+  adminShippingRateCreateSchema,
+  adminShippingRateUpdateSchema,
+  productVariantCreateSchema,
+  productVariantUpdateSchema,
+  backInStockBodySchema,
 } from "./validation.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.join(__dirname, "..", "dist");
 const PORT = Number(process.env.PORT || 3001);
+
+if (process.env.SENTRY_DSN) {
+  Sentry.init({
+    dsn: process.env.SENTRY_DSN,
+    environment: process.env.NODE_ENV || "development",
+  });
+}
+
+const productImageUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 5 },
+});
 
 const EMAIL_VERIFY_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const PASSWORD_RESET_TTL_MS = 30 * 60 * 1000; // 30 minutes
@@ -148,9 +193,26 @@ app.use(requestIdMiddleware);
 app.use(createHelmetMiddleware());
 app.use("/api", corsMiddleware);
 app.use("/api", apiBaselineLimiter);
-app.use(express.json({ limit: "100kb" }));
+app.use(
+  express.json({
+    limit: "100kb",
+    verify: (req, _res, buf) => {
+      req.rawBody = buf.toString("utf8");
+    },
+  })
+);
 app.use("/api", csrfMiddleware);
 app.use(attachUser);
+if (process.env.NODE_ENV !== "production") {
+  app.use(
+    "/uploads",
+    express.static(LOCAL_UPLOADS_DIR, {
+      setHeaders: (res) => {
+        res.setHeader("X-Content-Type-Options", "nosniff");
+      },
+    })
+  );
+}
 
 async function establishBrowserSession(req, res, user, clientOrPool = pool) {
   const { sessionId, refreshToken } = await createUserSession(clientOrPool, {
@@ -169,6 +231,12 @@ const HYDRATED_ORDERS_BASE_SQL = `
     pay.method AS payment_method,
     pay.status AS payment_status,
     pay.transaction_ref,
+    pay.gateway,
+    pay.gateway_session_id,
+    pay.webhook_verified,
+    pay.refund_amount,
+    pay.refund_reason,
+    pay.refunded_at,
     COALESCE(
       json_agg(
         json_build_object(
@@ -1166,9 +1234,58 @@ app.get(
           return res.status(404).json({ error: "Product not found." });
         }
       }
-      res.json({ product, reviews: await loadApprovedReviews(pool, id) });
+      res.json({
+        product,
+        reviews: await loadApprovedReviews(pool, id),
+        related_products: await getRelatedProducts(pool, product, 4),
+      });
     } catch (err) {
       sendRouteError(req, res, "product_detail", err, "Failed to load product.");
+    }
+  }
+);
+
+app.post(
+  "/api/products/:id/back-in-stock",
+  newsletterIpLimiter,
+  validate({ params: idParamSchema, body: backInStockBodySchema }),
+  async (req, res) => {
+    try {
+      const { id } = req.validated.params;
+      const { email, variant_id } = req.validated.body;
+
+      const product = await getProductById(pool, id);
+      if (!product || product.status !== "active") {
+        return res.status(404).json({ error: "Product not found." });
+      }
+
+      if (variant_id) {
+        const variant = (product.variants || []).find((v) => v.id === variant_id);
+        if (!variant) {
+          return res.status(404).json({ error: "Product variant not found." });
+        }
+        if (variant.stock > 0) {
+          return res.status(400).json({ error: "This variant is already in stock." });
+        }
+      } else if (product.stock > 0) {
+        return res.status(400).json({ error: "This product is already in stock." });
+      }
+
+      await pool.query(
+        `INSERT INTO back_in_stock_alerts (product_id, variant_id, email)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (product_id, COALESCE(variant_id, 0), LOWER(email))
+         WHERE notified_at IS NULL
+         DO NOTHING`,
+        [id, variant_id || null, email]
+      );
+
+      res.status(201).json({
+        ok: true,
+        message: "We'll email you as soon as this item is back in stock!",
+      });
+    } catch (err) {
+      sendRouteError(req, res, "back_in_stock_signup", err, "Could not save back-in-stock alert.");
     }
   }
 );
@@ -1440,23 +1557,27 @@ app.post(
       notes,
       payment_method,
       payment_reference,
+      cod_verification_token,
       promo_code,
       items,
     } = req.validated.body;
 
-    // Merge quantities by product_id
-    const qtyByProduct = new Map();
+    // Merge quantities by (product_id, variant_id || 0)
+    const qtyByKey = new Map();
     for (const raw of items) {
       const pid = Number(raw.id ?? raw.product_id);
+      const vid = raw.variant_id ? Number(raw.variant_id) : 0;
       const qty = Math.floor(Number(raw.qty ?? raw.quantity));
       if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(qty) || qty <= 0) {
         return res.status(400).json({ error: "Invalid product or quantity in cart." });
       }
-      const nextTotalQty = (qtyByProduct.get(pid) || 0) + qty;
+      const key = `${pid}:${vid}`;
+      const prevEntry = qtyByKey.get(key) || { product_id: pid, variant_id: vid, qty: 0 };
+      const nextTotalQty = prevEntry.qty + qty;
       if (nextTotalQty > 99) {
         return res.status(400).json({ error: "Quantity cannot exceed 99 units per product." });
       }
-      qtyByProduct.set(pid, nextTotalQty);
+      qtyByKey.set(key, { product_id: pid, variant_id: vid, qty: nextTotalQty });
     }
 
     // Idempotency: same key + same payload => original order, never a duplicate.
@@ -1470,8 +1591,13 @@ app.post(
       idemKey = parsedKey.data;
     }
 
-    const productIds = Array.from(qtyByProduct.keys());
-    const quantities = productIds.map((pid) => qtyByProduct.get(pid));
+    const baseEntries = [...qtyByKey.values()].filter((e) => e.variant_id === 0);
+    const variantEntries = [...qtyByKey.values()].filter((e) => e.variant_id > 0);
+    const productIds = baseEntries.map((e) => e.product_id);
+    const quantities = baseEntries.map((e) => e.qty);
+    const variantIds = variantEntries.map((e) => e.variant_id);
+    const variantProductIds = variantEntries.map((e) => e.product_id);
+    const variantQuantities = variantEntries.map((e) => e.qty);
 
     let verifiedUser = null;
     try {
@@ -1490,7 +1616,7 @@ app.post(
           JSON.stringify([
             email, phone, first_name, last_name, street_address, city, postal_code,
             notes, payment_method, payment_reference, String(promo_code || "").toUpperCase(),
-            [...qtyByProduct.entries()].sort((x, y) => x[0] - y[0]),
+            [...qtyByKey.entries()].sort((x, y) => x[0].localeCompare(y[0])),
           ])
         )
       : null;
@@ -1525,60 +1651,144 @@ app.post(
     try {
       await client.query("BEGIN");
 
-      // 1. Atomically lock & decrement stock in ONE bulk parameterized query.
-      // Guarded by BOTH `p.stock >= req.qty` AND DB constraint `CHECK (stock >= 0)`.
-      const stockRes = await client.query(
-        `UPDATE products p
-         SET stock = p.stock - req.qty,
-             updated_at = NOW()
-         FROM UNNEST($1::int[], $2::int[]) AS req(product_id, qty)
-         WHERE p.id = req.product_id
-           AND p.status = 'active'
-           AND p.stock >= req.qty
-         RETURNING p.id, p.sku, p.name, p.price, p.stock, p.attributes`,
-        [productIds, quantities]
-      );
-
-      if (stockRes.rows.length !== productIds.length) {
-        const checkRes = await client.query(
-          "SELECT id, name, stock, status FROM products WHERE id = ANY($1::int[])",
-          [productIds]
-        );
-        const byId = new Map(checkRes.rows.map((r) => [r.id, r]));
-        for (const pid of productIds) {
-          const row = byId.get(pid);
-          const wanted = qtyByProduct.get(pid);
-          if (!row || row.status !== "active") {
-            throw new AppError(400, "One of the items in your bag is no longer available.");
-          }
-          if (row.stock < wanted) {
-            throw new AppError(
-              400,
-              row.stock === 0
-                ? `"${row.name}" is out of stock.`
-                : `Only ${row.stock} unit(s) of "${row.name}" left in stock.`
-            );
-          }
+      let codPhoneVerified = false;
+      if (payment_method === "cod") {
+        const phoneNorm = normalizePhone(phone);
+        if (!phoneNorm || !cod_verification_token) {
+          throw new AppError(
+            400,
+            "Please verify your phone number via OTP before placing a Cash on Delivery order."
+          );
         }
-        throw new AppError(400, "Insufficient stock for one or more items.");
+        const tokenHash = sha256Hex(cod_verification_token);
+        const otpRow = await client.query(
+          `UPDATE cod_phone_verifications
+           SET consumed_at = NOW()
+           WHERE phone_normalized = $1
+             AND verification_token_hash = $2
+             AND verified_at IS NOT NULL
+             AND consumed_at IS NULL
+             AND expires_at > NOW()
+           RETURNING id`,
+          [phoneNorm, tokenHash]
+        );
+        if (!otpRow.rows.length) {
+          throw new AppError(
+            400,
+            "COD phone verification expired or invalid. Please verify your phone number again."
+          );
+        }
+        codPhoneVerified = true;
+      }
+
+      // 1a. Atomically lock & decrement base product stock in ONE bulk parameterized query.
+      // Guarded by BOTH `p.stock >= req.qty` AND DB constraint `CHECK (stock >= 0)`.
+      let baseStockRows = [];
+      if (productIds.length > 0) {
+        const stockRes = await client.query(
+          `UPDATE products p
+           SET stock = p.stock - req.qty,
+               updated_at = NOW()
+           FROM UNNEST($1::int[], $2::int[]) AS req(product_id, qty)
+           WHERE p.id = req.product_id
+             AND p.status = 'active'
+             AND p.stock >= req.qty
+           RETURNING p.id, p.sku, p.name, p.price, p.stock, p.weight_grams, p.attributes`,
+          [productIds, quantities]
+        );
+        baseStockRows = stockRes.rows;
+        if (baseStockRows.length !== productIds.length) {
+          const checkRes = await client.query(
+            "SELECT id, name, stock, status FROM products WHERE id = ANY($1::int[])",
+            [productIds]
+          );
+          const byId = new Map(checkRes.rows.map((r) => [r.id, r]));
+          for (const entry of baseEntries) {
+            const row = byId.get(entry.product_id);
+            if (!row || row.status !== "active") {
+              throw new AppError(400, "One of the items in your bag is no longer available.");
+            }
+            if (row.stock < entry.qty) {
+              throw new AppError(
+                400,
+                row.stock === 0
+                  ? `"${row.name}" is out of stock.`
+                  : `Only ${row.stock} unit(s) of "${row.name}" left in stock.`
+              );
+            }
+          }
+          throw new AppError(400, "Insufficient stock for one or more items.");
+        }
+      }
+
+      // 1b. Atomically lock & decrement variant stock in ONE bulk parameterized query.
+      let variantStockRows = [];
+      if (variantIds.length > 0) {
+        const varStockRes = await client.query(
+          `UPDATE product_variants v
+           SET stock = v.stock - req.qty,
+               updated_at = NOW()
+           FROM UNNEST($1::int[], $2::int[], $3::int[]) AS req(variant_id, product_id, qty),
+                products p
+           WHERE v.id = req.variant_id
+             AND v.product_id = req.product_id
+             AND p.id = v.product_id
+             AND p.status = 'active'
+             AND v.active = TRUE
+             AND v.stock >= req.qty
+           RETURNING v.id AS variant_id, v.product_id, v.sku AS variant_sku, v.size, v.color,
+                     v.price AS variant_price, p.name, p.weight_grams, p.attributes`,
+          [variantIds, variantProductIds, variantQuantities]
+        );
+        variantStockRows = varStockRes.rows;
+        if (variantStockRows.length !== variantIds.length) {
+          const checkVar = await client.query(
+            `SELECT v.id, v.stock, v.active, v.size, v.color, p.name, p.status
+             FROM product_variants v
+             JOIN products p ON p.id = v.product_id
+             WHERE v.id = ANY($1::int[])`,
+            [variantIds]
+          );
+          const byVarId = new Map(checkVar.rows.map((r) => [r.id, r]));
+          for (const entry of variantEntries) {
+            const row = byVarId.get(entry.variant_id);
+            if (!row || row.status !== "active" || !row.active) {
+              throw new AppError(400, "One of the selected variants is no longer available.");
+            }
+            const label = [row.size, row.color].filter(Boolean).join(" / ");
+            if (row.stock < entry.qty) {
+              throw new AppError(
+                400,
+                row.stock === 0
+                  ? `"${row.name}" (${label}) is out of stock.`
+                  : `Only ${row.stock} unit(s) of "${row.name}" (${label}) left in stock.`
+              );
+            }
+          }
+          throw new AppError(400, "Insufficient stock for one or more selected variants.");
+        }
       }
 
       // Build purchase-time line items using authoritative integer DB prices
       let subtotal = 0;
+      let totalWeightGrams = 0;
       const itemIds = [];
+      const itemVariantIds = [];
       const itemQtys = [];
       const itemUnitPrices = [];
       const itemLineTotals = [];
       const itemSnapshots = [];
 
-      for (const prod of stockRes.rows) {
-        const qty = qtyByProduct.get(prod.id);
+      for (const prod of baseStockRows) {
+        const qty = qtyByKey.get(`${prod.id}:0`).qty;
         const unitPrice = Number(prod.price); // Integer PKR at purchase time
         const lineTotal = unitPrice * qty;
         subtotal += lineTotal;
+        totalWeightGrams += Number(prod.weight_grams ?? 500) * qty;
 
         const attrs = prod.attributes || {};
         itemIds.push(prod.id);
+        itemVariantIds.push(null);
         itemQtys.push(qty);
         itemUnitPrices.push(unitPrice);
         itemLineTotals.push(lineTotal);
@@ -1593,12 +1803,44 @@ app.post(
         );
       }
 
+      for (const vr of variantStockRows) {
+        const qty = qtyByKey.get(`${vr.product_id}:${vr.variant_id}`).qty;
+        const unitPrice = Number(vr.variant_price); // Integer PKR at purchase time
+        const lineTotal = unitPrice * qty;
+        subtotal += lineTotal;
+        totalWeightGrams += Number(vr.weight_grams ?? 500) * qty;
+
+        const attrs = vr.attributes || {};
+        itemIds.push(vr.product_id);
+        itemVariantIds.push(vr.variant_id);
+        itemQtys.push(qty);
+        itemUnitPrices.push(unitPrice);
+        itemLineTotals.push(lineTotal);
+        itemSnapshots.push(
+          JSON.stringify({
+            name: vr.name,
+            sku: vr.variant_sku,
+            variant_id: vr.variant_id,
+            variant_size: vr.size || "",
+            variant_color: vr.color || "",
+            emoji: attrs.emoji || "✨",
+            image_url: attrs.image_url || "",
+            color: attrs.color || "bg-[#F1E7FF]",
+          })
+        );
+      }
+
       const { promo, discount } = await evaluatePromo(client, promo_code, subtotal, {
         userId: verifiedUser?.id || null,
         email,
         lock: true,
       });
-      const deliveryFee = subtotal >= 3000 ? 0 : 250;
+      const shippingQuote = await calculateShippingFee(client, {
+        city,
+        totalWeightGrams,
+        subtotal,
+      });
+      const deliveryFee = shippingQuote.fee;
       const totalAmount = Math.max(0, subtotal - discount) + deliveryFee;
 
       const shippingSnapshot = {
@@ -1618,7 +1860,7 @@ app.post(
          INSERT INTO orders (
            id, order_number, user_id, status,
            subtotal_amount, discount_amount, delivery_fee, total_amount,
-           promo_code, shipping_address,
+           promo_code, shipping_address, cod_phone_verified,
            idempotency_scope, idempotency_key, idempotency_payload_hash
          )
          SELECT
@@ -1629,7 +1871,8 @@ app.post(
            $2, $3, $4, $5,
            $6,
            $7::jsonb,
-           $8, $9, $10
+           $8,
+           $9, $10, $11
          FROM next_id
          RETURNING *`,
         [
@@ -1640,6 +1883,7 @@ app.post(
           totalAmount,
           promo ? promo.code : "",
           JSON.stringify(shippingSnapshot),
+          codPhoneVerified,
           idemScope,
           idemKey,
           idemHash,
@@ -1647,18 +1891,19 @@ app.post(
       );
       const createdOrder = orderRes.rows[0];
 
-      // 3. Bulk-insert all order_items (saving purchase-time unit_price) in ONE query
+      // 3. Bulk-insert all order_items (saving purchase-time unit_price & variant_id) in ONE query
       const insertedItemsRes = await client.query(
         `INSERT INTO order_items (
-           order_id, product_id, quantity, unit_price, line_total, product_snapshot
+           order_id, product_id, variant_id, quantity, unit_price, line_total, product_snapshot
          )
-         SELECT $1, u.product_id, u.qty, u.unit_price, u.line_total, u.snap::jsonb
-         FROM UNNEST($2::int[], $3::int[], $4::int[], $5::int[], $6::text[])
-           AS u(product_id, qty, unit_price, line_total, snap)
+         SELECT $1, u.product_id, u.variant_id, u.qty, u.unit_price, u.line_total, u.snap::jsonb
+         FROM UNNEST($2::int[], $3::int[], $4::int[], $5::int[], $6::int[], $7::text[])
+           AS u(product_id, variant_id, qty, unit_price, line_total, snap)
          RETURNING *`,
         [
           createdOrder.id,
           itemIds,
+          itemVariantIds,
           itemQtys,
           itemUnitPrices,
           itemLineTotals,
@@ -1667,15 +1912,19 @@ app.post(
       );
 
       // 4. Insert payment record into normalized payments table
+      const gatewayName = GATEWAY_METHODS.has(payment_method)
+        ? payment_method
+        : "";
       const paymentRes = await client.query(
-        `INSERT INTO payments (order_id, method, status, amount, transaction_ref)
-         VALUES ($1, $2, 'pending', $3, $4)
+        `INSERT INTO payments (order_id, method, status, amount, transaction_ref, gateway)
+         VALUES ($1, $2, 'pending', $3, $4, $5)
          RETURNING *`,
         [
           createdOrder.id,
           payment_method,
           totalAmount,
           payment_reference,
+          gatewayName,
         ]
       );
 
@@ -1691,15 +1940,39 @@ app.post(
       await client.query("COMMIT");
       invalidateCatalogCache();
 
+      let paymentSession = null;
+      if (GATEWAY_METHODS.has(payment_method)) {
+        try {
+          paymentSession = await createGatewayCheckoutSession({
+            order: createdOrder,
+            method: payment_method,
+          });
+          await pool.query(
+            `UPDATE payments
+             SET gateway_session_id = $1, updated_at = NOW()
+             WHERE order_id = $2`,
+            [paymentSession.sessionId, createdOrder.id]
+          );
+        } catch (gwErr) {
+          logServerError(req, "payment_session_create", gwErr);
+        }
+      }
+
       const formatted = formatOrderRow({
         ...createdOrder,
         payment_method: paymentRes.rows[0].method,
         payment_status: paymentRes.rows[0].status,
         transaction_ref: paymentRes.rows[0].transaction_ref,
+        gateway: paymentRes.rows[0].gateway,
+        gateway_session_id: paymentSession?.sessionId || "",
         items: insertedItemsRes.rows,
       });
 
-      res.status(201).json({ order: formatted });
+      queueEmailNonBlocking(() =>
+        sendOrderConfirmationEmail({ to: email, order: formatted })
+      );
+
+      res.status(201).json({ order: formatted, payment_session: paymentSession });
     } catch (err) {
       await client.query("ROLLBACK");
       if (
@@ -1789,6 +2062,567 @@ app.get(
       res.json({ order: formatTrackedOrderRow(row) });
     } catch (err) {
       sendRouteError(req, res, "orders_track", err, "Could not look up order status.");
+    }
+  }
+);
+
+// ================= SHIPPING QUOTE & COD PHONE OTP =================
+app.get(
+  "/api/shipping/quote",
+  validate({ query: shippingQuoteQuerySchema }),
+  async (req, res) => {
+    try {
+      const { city, weightGrams, subtotal } = req.validated.query;
+      const quote = await calculateShippingFee(pool, {
+        city,
+        totalWeightGrams: weightGrams,
+        subtotal,
+      });
+      res.json({ quote });
+    } catch (err) {
+      sendRouteError(req, res, "shipping_quote", err, "Failed to calculate shipping fee.");
+    }
+  }
+);
+
+app.post(
+  "/api/checkout/cod/request-otp",
+  orderIpLimiter,
+  validate({ body: codRequestOtpSchema }),
+  async (req, res) => {
+    try {
+      const { phone } = req.validated.body;
+      const phoneNorm = normalizePhone(phone);
+      if (!phoneNorm || phoneNorm.length < 7) {
+        return res.status(400).json({ error: "Please enter a valid Pakistani phone number." });
+      }
+
+      const otp = String(Math.floor(100000 + Math.random() * 900000));
+      const otpHash = sha256Hex(`${phoneNorm}:${otp}`);
+      const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+
+      await pool.query(
+        `INSERT INTO cod_phone_verifications (phone_normalized, otp_hash, expires_at)
+         VALUES ($1, $2, $3)`,
+        [phoneNorm, otpHash, expiresAt]
+      );
+
+      const smsWebhook = (process.env.SMS_WEBHOOK_URL || "").trim();
+      if (smsWebhook) {
+        try {
+          await fetch(smsWebhook, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              phone: phoneNorm,
+              message: `Your VIBE.pk COD verification code is ${otp}. Valid for 10 minutes.`,
+            }),
+          });
+        } catch (smsErr) {
+          logServerError(req, "cod_sms_dispatch", smsErr);
+        }
+      } else if (process.env.NODE_ENV !== "production") {
+        console.log(
+          JSON.stringify({
+            level: "info",
+            context: "dev_cod_otp",
+            phone: phoneNorm,
+            otp,
+            timestamp: new Date().toISOString(),
+          })
+        );
+      }
+
+      res.json({
+        ok: true,
+        message: "Verification code sent to your phone.",
+        ...(process.env.NODE_ENV !== "production" && !smsWebhook ? { dev_otp: otp } : {}),
+      });
+    } catch (err) {
+      sendRouteError(req, res, "cod_request_otp", err, "Could not send verification code.");
+    }
+  }
+);
+
+app.post(
+  "/api/checkout/cod/verify-otp",
+  orderIpLimiter,
+  validate({ body: codVerifyOtpSchema }),
+  async (req, res) => {
+    try {
+      const { phone, otp } = req.validated.body;
+      const phoneNorm = normalizePhone(phone);
+      if (!phoneNorm) {
+        return res.status(400).json({ error: "Invalid phone number." });
+      }
+
+      const { rows } = await pool.query(
+        `SELECT *
+         FROM cod_phone_verifications
+         WHERE phone_normalized = $1
+           AND consumed_at IS NULL
+           AND expires_at > NOW()
+         ORDER BY id DESC
+         LIMIT 1`,
+        [phoneNorm]
+      );
+
+      if (!rows.length) {
+        return res.status(400).json({ error: "Verification code expired. Please request a new code." });
+      }
+
+      const rec = rows[0];
+      if (rec.attempts >= 5) {
+        return res.status(429).json({ error: "Too many failed attempts. Request a new code." });
+      }
+
+      const expectedHash = sha256Hex(`${phoneNorm}:${otp}`);
+      if (rec.otp_hash !== expectedHash) {
+        await pool.query(
+          `UPDATE cod_phone_verifications SET attempts = attempts + 1 WHERE id = $1`,
+          [rec.id]
+        );
+        return res.status(400).json({ error: "Incorrect verification code." });
+      }
+
+      const rawToken = sha256Hex(`${rec.id}:${phoneNorm}:${Date.now()}:${Math.random()}`);
+      const tokenHash = sha256Hex(rawToken);
+      const tokenExpiry = new Date(Date.now() + 20 * 60 * 1000);
+
+      await pool.query(
+        `UPDATE cod_phone_verifications
+         SET verified_at = NOW(),
+             verification_token_hash = $1,
+             expires_at = $2
+         WHERE id = $3`,
+        [tokenHash, tokenExpiry, rec.id]
+      );
+
+      res.json({ ok: true, cod_verification_token: rawToken });
+    } catch (err) {
+      sendRouteError(req, res, "cod_verify_otp", err, "Could not verify phone number.");
+    }
+  }
+);
+
+// ================= PAYMENT GATEWAY SESSIONS & SIGNED WEBHOOKS =================
+async function processVerifiedGatewayPayment(client, { gateway, orderNumber, eventId, transactionRef, payload }) {
+  const evtRes = await client.query(
+    `INSERT INTO payment_webhook_events (gateway, event_id, order_number, signature_valid, payload)
+     VALUES ($1, $2, $3, TRUE, $4::jsonb)
+     ON CONFLICT (gateway, event_id) DO NOTHING
+     RETURNING id`,
+    [gateway, eventId, orderNumber, JSON.stringify(payload || {})]
+  );
+
+  if (!evtRes.rows.length) {
+    return { duplicate: true };
+  }
+
+  const orderRes = await client.query(
+    `SELECT o.*, pay.status AS payment_status, pay.method AS payment_method
+     FROM orders o
+     LEFT JOIN payments pay ON pay.order_id = o.id
+     WHERE UPPER(o.order_number) = UPPER($1)
+     FOR UPDATE OF o`,
+    [orderNumber]
+  );
+
+  if (!orderRes.rows.length) {
+    return { notFound: true };
+  }
+
+  const order = orderRes.rows[0];
+  await client.query(
+    `UPDATE payments
+     SET status = 'paid',
+         gateway = $1,
+         transaction_ref = COALESCE(NULLIF($2, ''), transaction_ref),
+         webhook_verified = TRUE,
+         paid_at = COALESCE(paid_at, NOW()),
+         updated_at = NOW()
+     WHERE order_id = $3`,
+    [gateway, String(transactionRef || ""), order.id]
+  );
+
+  if (order.status === "pending") {
+    await client.query(
+      `UPDATE orders SET status = 'confirmed', updated_at = NOW() WHERE id = $1`,
+      [order.id]
+    );
+  }
+
+  return { updated: true, orderId: order.id };
+}
+
+app.post(
+  "/api/payments/session",
+  orderIpLimiter,
+  validate({ body: paymentSessionBodySchema }),
+  async (req, res) => {
+    try {
+      const { order_number, email, phone } = req.validated.body;
+      const verifiedUser = await resolveAuthenticatedUser(req);
+
+      const { rows } = await pool.query(
+        `${HYDRATED_ORDERS_BASE_SQL}
+         WHERE UPPER(o.order_number) = $1
+         GROUP BY o.id, pay.id
+         LIMIT 1`,
+        [order_number]
+      );
+      if (!rows.length) {
+        return res.status(404).json({ error: "Order not found." });
+      }
+      const row = rows[0];
+      const addr = row.shipping_address || {};
+      const isOwner = verifiedUser && (verifiedUser.role === "admin" || row.user_id === verifiedUser.id);
+      const emailOk = email && String(addr.email || "").toLowerCase() === email;
+      const phoneOk = phone && normalizePhone(addr.phone || "") === normalizePhone(phone);
+
+      if (!isOwner && !emailOk && !phoneOk) {
+        return res.status(403).json({ error: "Not authorized for this order." });
+      }
+
+      if (!GATEWAY_METHODS.has(row.payment_method)) {
+        return res.status(400).json({ error: "This order does not use an online payment gateway." });
+      }
+      if (row.payment_status === "paid") {
+        return res.json({ already_paid: true, order: formatOrderRow(row) });
+      }
+
+      const session = await createGatewayCheckoutSession({
+        order: row,
+        method: row.payment_method,
+      });
+      await pool.query(
+        `UPDATE payments SET gateway = $1, gateway_session_id = $2, updated_at = NOW() WHERE order_id = $3`,
+        [session.gateway, session.sessionId, row.id]
+      );
+
+      res.json({ payment_session: session });
+    } catch (err) {
+      sendRouteError(req, res, "payment_session", err, "Failed to create payment session.");
+    }
+  }
+);
+
+app.post("/api/payments/webhook/:gateway", async (req, res) => {
+  const gateway = String(req.params.gateway || "").trim().toLowerCase();
+  if (!GATEWAY_METHODS.has(gateway)) {
+    return res.status(400).json({ error: "Unsupported payment gateway." });
+  }
+
+  const sigCheck = verifyGatewayWebhook({
+    gateway,
+    rawBody: req.rawBody,
+    headers: req.headers,
+    body: req.body,
+  });
+
+  if (!sigCheck.valid) {
+    return res.status(401).json({ error: sigCheck.reason || "Invalid webhook signature." });
+  }
+
+  const body = req.body || {};
+  const orderNumber = String(
+    body.order_number || body.orderNumber || body.data?.order_number || ""
+  )
+    .trim()
+    .toUpperCase();
+  const eventId = String(
+    body.event_id || body.id || body.tracker || `${gateway}-${orderNumber}-${Date.now()}`
+  ).trim();
+  const transactionRef = String(
+    body.transaction_ref || body.tracker || body.pp_TxnRefNo || eventId
+  ).trim();
+  const eventStatus = String(body.status || body.state || "paid").toLowerCase();
+
+  if (!orderNumber) {
+    return res.status(400).json({ error: "Missing order_number in webhook payload." });
+  }
+
+  if (!["paid", "completed", "success", "tracker.ended"].includes(eventStatus)) {
+    return res.json({ received: true, ignored: true });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const result = await processVerifiedGatewayPayment(client, {
+      gateway,
+      orderNumber,
+      eventId,
+      transactionRef,
+      payload: body,
+    });
+    await client.query("COMMIT");
+
+    if (result.updated) {
+      const refreshed = await pool.query(
+        `${HYDRATED_ORDERS_BASE_SQL} WHERE o.id = $1 GROUP BY o.id, pay.id`,
+        [result.orderId]
+      );
+      if (refreshed.rows.length) {
+        const formatted = formatOrderRow(refreshed.rows[0]);
+        queueEmailNonBlocking(() =>
+          sendOrderStatusEmail({
+            to: formatted.email,
+            order: formatted,
+            nextStatus: formatted.status,
+            note: `Payment verified via ${gateway.toUpperCase()} (${formatted.payment_reference}).`,
+          })
+        );
+      }
+    }
+
+    res.json({ received: true, ...result });
+  } catch (err) {
+    await client.query("ROLLBACK");
+    sendRouteError(req, res, "payment_webhook", err, "Webhook processing failed.");
+  } finally {
+    client.release();
+  }
+});
+
+// Dev-only sandbox webhook simulator: signs a payload server-side and invokes the webhook verifier
+app.post("/api/payments/sandbox/complete", orderIpLimiter, async (req, res) => {
+  if (process.env.NODE_ENV === "production") {
+    return res.status(404).json({ error: "Not found." });
+  }
+  const gateway = String(req.body?.gateway || "").trim().toLowerCase();
+  const orderNumber = String(req.body?.order_number || "").trim().toUpperCase();
+  const sessionId = String(req.body?.session_id || "").trim();
+
+  if (!GATEWAY_METHODS.has(gateway) || !orderNumber) {
+    return res.status(400).json({ error: "Gateway and order_number are required." });
+  }
+  if (isGatewayConfigured(gateway)) {
+    return res.status(400).json({ error: "Sandbox trigger disabled when live gateway keys are set." });
+  }
+
+  const secret = getGatewayWebhookSecret(gateway);
+  const payload = {
+    event_id: `dev_${gateway}_${orderNumber}_${sessionId || "1"}`,
+    order_number: orderNumber,
+    transaction_ref: `TXN-${gateway.toUpperCase()}-${Date.now().toString().slice(-6)}`,
+    status: "paid",
+  };
+  const rawPayload = JSON.stringify(payload);
+  const sig = computeHmacHex(secret, rawPayload);
+
+  const check = verifyGatewayWebhook({
+    gateway,
+    rawBody: rawPayload,
+    headers: { "x-vibe-signature": sig },
+    body: payload,
+  });
+  if (!check.valid) {
+    return res.status(401).json({ error: "Signature verification failed." });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const result = await processVerifiedGatewayPayment(client, {
+      gateway,
+      orderNumber,
+      eventId: payload.event_id,
+      transactionRef: payload.transaction_ref,
+      payload,
+    });
+    await client.query("COMMIT");
+
+    if (result.notFound) {
+      return res.status(404).json({ error: "Order not found." });
+    }
+    res.json({ ok: true, webhook_verified: true, ...result });
+  } catch (err) {
+    await client.query("ROLLBACK");
+    sendRouteError(req, res, "payment_sandbox_complete", err, "Sandbox payment failed.");
+  } finally {
+    client.release();
+  }
+});
+
+// ================= CUSTOMER CANCEL, REFUND REQUESTS & INVOICE =================
+async function resolveOrderForCustomer(orderNumber, req, contact = {}) {
+  const verifiedUser = await resolveAuthenticatedUser(req);
+  const { rows } = await pool.query(
+    `${HYDRATED_ORDERS_BASE_SQL}
+     WHERE UPPER(o.order_number) = $1
+     GROUP BY o.id, pay.id
+     LIMIT 1`,
+    [String(orderNumber || "").toUpperCase()]
+  );
+  if (!rows.length) return { errorStatus: 404, error: "Order not found." };
+
+  const row = rows[0];
+  const addr = row.shipping_address || {};
+  const isAdmin = verifiedUser?.role === "admin";
+  const isUserOwner =
+    verifiedUser &&
+    (row.user_id === verifiedUser.id ||
+      (verifiedUser.email_verified &&
+        row.user_id === null &&
+        String(addr.email || "").toLowerCase() === verifiedUser.email.toLowerCase()));
+  const emailMatch =
+    contact.email &&
+    String(addr.email || "").trim().toLowerCase() === contact.email.trim().toLowerCase();
+  const phoneMatch =
+    contact.phone &&
+    normalizePhone(addr.phone || "") &&
+    normalizePhone(addr.phone || "") === normalizePhone(contact.phone);
+
+  if (!isAdmin && !isUserOwner && !emailMatch && !phoneMatch) {
+    return { errorStatus: 403, error: "Not authorized to access this order." };
+  }
+  return { row, verifiedUser };
+}
+
+app.post(
+  "/api/orders/:orderNumber/cancel",
+  orderIpLimiter,
+  validate({ params: trackOrderParamsSchema, body: cancelOrderBodySchema }),
+  async (req, res) => {
+    const { orderNumber } = req.validated.params;
+    const { reason, email, phone } = req.validated.body;
+
+    const access = await resolveOrderForCustomer(orderNumber, req, { email, phone });
+    if (access.error) {
+      return res.status(access.errorStatus).json({ error: access.error });
+    }
+    const order = access.row;
+
+    if (!["pending", "confirmed"].includes(order.status)) {
+      return res.status(400).json({
+        error: `Order is already "${order.status}". Please submit a cancel/refund request instead.`,
+      });
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const curRes = await client.query(
+        `SELECT * FROM orders WHERE id = $1 FOR UPDATE`,
+        [order.id]
+      );
+      const locked = curRes.rows[0];
+      if (!["pending", "confirmed"].includes(locked.status)) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ error: "Order can no longer be cancelled directly." });
+      }
+
+      if (!locked.stock_restored) {
+        await client.query(
+          `UPDATE products p
+           SET stock = p.stock + oi.quantity, updated_at = NOW()
+           FROM order_items oi
+           WHERE oi.order_id = $1 AND p.id = oi.product_id`,
+          [locked.id]
+        );
+      }
+
+      await client.query(
+        `UPDATE orders
+         SET status = 'cancelled',
+             stock_restored = TRUE,
+             cancel_reason = $1,
+             cancelled_at = NOW(),
+             updated_at = NOW()
+         WHERE id = $2`,
+        [reason || "Cancelled by customer", locked.id]
+      );
+
+      await client.query("COMMIT");
+      invalidateCatalogCache();
+
+      const refreshed = await pool.query(
+        `${HYDRATED_ORDERS_BASE_SQL} WHERE o.id = $1 GROUP BY o.id, pay.id`,
+        [locked.id]
+      );
+      const formatted = formatOrderRow(refreshed.rows[0]);
+      queueEmailNonBlocking(() =>
+        sendOrderStatusEmail({
+          to: formatted.email,
+          order: formatted,
+          nextStatus: "cancelled",
+          note: reason,
+        })
+      );
+
+      res.json({ order: formatted });
+    } catch (err) {
+      await client.query("ROLLBACK");
+      sendRouteError(req, res, "order_customer_cancel", err, "Could not cancel order.");
+    } finally {
+      client.release();
+    }
+  }
+);
+
+app.post(
+  "/api/orders/:orderNumber/requests",
+  orderIpLimiter,
+  validate({ params: trackOrderParamsSchema, body: orderRequestBodySchema }),
+  async (req, res) => {
+    try {
+      const { orderNumber } = req.validated.params;
+      const { request_type, reason, email, phone } = req.validated.body;
+
+      const access = await resolveOrderForCustomer(orderNumber, req, { email, phone });
+      if (access.error) {
+        return res.status(access.errorStatus).json({ error: access.error });
+      }
+
+      const existing = await pool.query(
+        `SELECT id FROM order_requests
+         WHERE order_id = $1 AND request_type = $2 AND status = 'pending'`,
+        [access.row.id, request_type]
+      );
+      if (existing.rows.length) {
+        return res.status(409).json({
+          error: `A pending ${request_type} request already exists for this order.`,
+        });
+      }
+
+      const { rows } = await pool.query(
+        `INSERT INTO order_requests (order_id, user_id, request_type, reason)
+         VALUES ($1, $2, $3, $4)
+         RETURNING *`,
+        [access.row.id, access.verifiedUser?.id || null, request_type, reason]
+      );
+
+      res.status(201).json({ request: rows[0] });
+    } catch (err) {
+      sendRouteError(req, res, "order_request_create", err, "Could not submit request.");
+    }
+  }
+);
+
+app.get(
+  "/api/orders/:orderNumber/invoice",
+  validate({ params: trackOrderParamsSchema, query: invoiceQuerySchema }),
+  async (req, res) => {
+    try {
+      const { orderNumber } = req.validated.params;
+      const { email, phone } = req.validated.query || {};
+
+      const access = await resolveOrderForCustomer(orderNumber, req, { email, phone });
+      if (access.error) {
+        return res.status(access.errorStatus).json({ error: access.error });
+      }
+
+      res.json({
+        invoice: {
+          ...formatOrderRow(access.row),
+          store_name: "VIBE.pk",
+          store_email: "hello@vibe.pk",
+          currency: "PKR",
+        },
+      });
+    } catch (err) {
+      sendRouteError(req, res, "order_invoice", err, "Could not load invoice.");
     }
   }
 );
@@ -2267,6 +3101,210 @@ app.delete(
   }
 );
 
+app.post(
+  "/api/admin/products/:id/images",
+  requireAdmin,
+  productImageUpload.array("images", 5),
+  validate({ params: idParamSchema }),
+  async (req, res) => {
+    const { id } = req.validated.params;
+    try {
+      const productRes = await pool.query("SELECT id, name FROM products WHERE id = $1", [id]);
+      if (!productRes.rows.length) {
+        return res.status(404).json({ error: "Product not found." });
+      }
+      if (!req.files?.length) {
+        return res.status(400).json({ error: "At least one image file is required." });
+      }
+
+      const inserted = [];
+      for (const [index, file] of req.files.entries()) {
+        const uploaded = await processAndUploadProductImage(file.buffer);
+        const imageRes = await pool.query(
+          `INSERT INTO product_images (product_id, url, storage_key, alt_text, sort_order)
+           VALUES ($1, $2, $3, $4, $5)
+           RETURNING id, product_id, url, storage_key, alt_text, sort_order`,
+          [id, uploaded.url, uploaded.storage_key, productRes.rows[0].name, index]
+        );
+        inserted.push(imageRes.rows[0]);
+      }
+
+      await recordAuditLog(pool, {
+        admin: req.user,
+        ip: req.ip,
+        action: "product.images_upload",
+        entityType: "product",
+        entityId: String(id),
+        summary: `Uploaded ${inserted.length} image(s) for product "${productRes.rows[0].name}"`,
+        changes: { images_added: inserted.length },
+      });
+      invalidateCatalogCache();
+      res.status(201).json({ images: inserted });
+    } catch (err) {
+      sendRouteError(req, res, "admin_product_images_upload", err, "Could not upload product images.");
+    }
+  }
+);
+
+app.delete(
+  "/api/admin/products/:productId/images/:imageId",
+  requireAdmin,
+  async (req, res) => {
+    const productId = Number(req.params.productId);
+    const imageId = Number(req.params.imageId);
+    if (!Number.isInteger(productId) || productId < 1 || !Number.isInteger(imageId) || imageId < 1) {
+      return res.status(400).json({ error: "Invalid product or image id." });
+    }
+    try {
+      const deleted = await pool.query(
+        "DELETE FROM product_images WHERE id = $1 AND product_id = $2 RETURNING id",
+        [imageId, productId]
+      );
+      if (!deleted.rows.length) return res.status(404).json({ error: "Product image not found." });
+      await recordAuditLog(pool, {
+        admin: req.user,
+        ip: req.ip,
+        action: "product.image_delete",
+        entityType: "product",
+        entityId: String(productId),
+        summary: `Deleted product image ${imageId}`,
+        changes: { image_id: imageId },
+      });
+      invalidateCatalogCache();
+      res.json({ ok: true });
+    } catch (err) {
+      sendRouteError(req, res, "admin_product_image_delete", err, "Could not delete product image.");
+    }
+  }
+);
+
+app.get(
+  "/api/admin/products/:id/variants",
+  requireAdmin,
+  validate({ params: idParamSchema }),
+  async (req, res) => {
+    try {
+      const { rows } = await pool.query(
+        "SELECT * FROM product_variants WHERE product_id = $1 ORDER BY id",
+        [req.validated.params.id]
+      );
+      res.json({ variants: rows });
+    } catch (err) {
+      sendRouteError(req, res, "admin_product_variants_list", err, "Could not load variants.");
+    }
+  }
+);
+
+app.post(
+  "/api/admin/products/:id/variants",
+  requireAdmin,
+  validate({ params: idParamSchema, body: productVariantCreateSchema }),
+  async (req, res) => {
+    const productId = req.validated.params.id;
+    const b = req.validated.body;
+    try {
+      const { rows } = await pool.query(
+        `INSERT INTO product_variants (product_id, sku, size, color, price, stock, active)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+        [productId, b.sku, b.size, b.color, b.price, b.stock, b.active]
+      );
+      await recordAuditLog(pool, {
+        admin: req.user,
+        ip: req.ip,
+        action: "product.variant_create",
+        entityType: "product_variant",
+        entityId: String(rows[0].id),
+        summary: `Created variant ${b.sku} for product ${productId}`,
+        changes: { sku: b.sku, price: b.price, stock: b.stock },
+      });
+      invalidateCatalogCache();
+      res.status(201).json({ variant: rows[0] });
+    } catch (err) {
+      if (err?.code === "23505") return res.status(409).json({ error: "Variant SKU already exists." });
+      sendRouteError(req, res, "admin_product_variant_create", err, "Could not create variant.");
+    }
+  }
+);
+
+app.patch(
+  "/api/admin/products/:id/variants/:variantId",
+  requireAdmin,
+  validate({ body: productVariantUpdateSchema }),
+  async (req, res) => {
+    const productId = Number(req.params.id);
+    const variantId = Number(req.params.variantId);
+    if (!Number.isInteger(variantId) || variantId < 1) {
+      return res.status(400).json({ error: "Invalid variant id." });
+    }
+    const b = req.validated.body;
+    const fields = ["sku", "size", "color", "price", "stock", "active"];
+    const set = [];
+    const values = [];
+    for (const field of fields) {
+      if (b[field] !== undefined) {
+        values.push(b[field]);
+        set.push(`${field} = $${values.length}`);
+      }
+    }
+    if (!set.length) return res.status(400).json({ error: "No changes provided." });
+    values.push(variantId, productId);
+    try {
+      const { rows } = await pool.query(
+        `UPDATE product_variants SET ${set.join(", ")}, updated_at = NOW()
+         WHERE id = $${values.length - 1} AND product_id = $${values.length} RETURNING *`,
+        values
+      );
+      if (!rows.length) return res.status(404).json({ error: "Variant not found." });
+      await recordAuditLog(pool, {
+        admin: req.user,
+        ip: req.ip,
+        action: "product.variant_update",
+        entityType: "product_variant",
+        entityId: String(variantId),
+        summary: `Updated variant ${rows[0].sku}`,
+        changes: b,
+      });
+      invalidateCatalogCache();
+      res.json({ variant: rows[0] });
+    } catch (err) {
+      if (err?.code === "23505") return res.status(409).json({ error: "Variant SKU already exists." });
+      sendRouteError(req, res, "admin_product_variant_update", err, "Could not update variant.");
+    }
+  }
+);
+
+app.delete(
+  "/api/admin/products/:id/variants/:variantId",
+  requireAdmin,
+  async (req, res) => {
+    const productId = Number(req.params.id);
+    const variantId = Number(req.params.variantId);
+    if (!Number.isInteger(productId) || !Number.isInteger(variantId)) {
+      return res.status(400).json({ error: "Invalid product or variant id." });
+    }
+    try {
+      const deleted = await pool.query(
+        "DELETE FROM product_variants WHERE id = $1 AND product_id = $2 RETURNING id, sku",
+        [variantId, productId]
+      );
+      if (!deleted.rows.length) return res.status(404).json({ error: "Variant not found." });
+      await recordAuditLog(pool, {
+        admin: req.user,
+        ip: req.ip,
+        action: "product.variant_delete",
+        entityType: "product_variant",
+        entityId: String(variantId),
+        summary: `Deleted variant ${deleted.rows[0].sku}`,
+        changes: { sku: deleted.rows[0].sku },
+      });
+      invalidateCatalogCache();
+      res.json({ ok: true });
+    } catch (err) {
+      sendRouteError(req, res, "admin_product_variant_delete", err, "Could not delete variant.");
+    }
+  }
+);
+
 app.get(
   "/api/admin/orders",
   requireAdmin,
@@ -2372,11 +3410,32 @@ app.patch(
         stockRestored = false;
       }
 
+      const nextCourierName =
+        body.courier_name !== undefined ? body.courier_name : order.courier_name || "";
+      const nextTrackingNumber =
+        body.tracking_number !== undefined
+          ? body.tracking_number
+          : order.tracking_number || "";
+      const nextTrackingUrl =
+        body.tracking_url !== undefined ? body.tracking_url : order.tracking_url || "";
+
       await client.query(
         `UPDATE orders
-         SET status = $1, stock_restored = $2, updated_at = NOW()
-         WHERE id = $3`,
-        [nextStatus, stockRestored, id]
+         SET status = $1,
+             stock_restored = $2,
+             courier_name = $3,
+             tracking_number = $4,
+             tracking_url = $5,
+             updated_at = NOW()
+         WHERE id = $6`,
+        [
+          nextStatus,
+          stockRestored,
+          nextCourierName,
+          nextTrackingNumber,
+          nextTrackingUrl,
+          id,
+        ]
       );
 
       await client.query(
@@ -2394,6 +3453,13 @@ app.patch(
       }
       if (prevPayment !== nextPayment) {
         changes.payment_status = { from: prevPayment, to: nextPayment };
+        changes.manual_payment_override = true;
+      }
+      if (nextCourierName !== (order.courier_name || "")) {
+        changes.courier_name = nextCourierName;
+      }
+      if (nextTrackingNumber !== (order.tracking_number || "")) {
+        changes.tracking_number = nextTrackingNumber;
       }
 
       await recordAuditLog(client, {
@@ -2402,10 +3468,12 @@ app.patch(
         action:
           prevStatus !== nextStatus
             ? "order.status_change"
-            : "order.payment_status_change",
+            : prevPayment !== nextPayment
+              ? "order.payment_status_change"
+              : "order.courier_update",
         entityType: "order",
         entityId: String(id),
-        summary: `Updated ${order.order_number}: status ${prevStatus} → ${nextStatus}, payment ${prevPayment} → ${nextPayment}`,
+        summary: `Updated ${order.order_number}: status ${prevStatus} → ${nextStatus}, payment ${prevPayment} → ${nextPayment}${nextTrackingNumber ? ` (tracking: ${nextTrackingNumber})` : ""}`,
         changes,
       });
 
@@ -2416,10 +3484,328 @@ app.patch(
         `${HYDRATED_ORDERS_BASE_SQL} WHERE o.id = $1 GROUP BY o.id, pay.id`,
         [id]
       );
-      res.json({ order: formatOrderRow(refreshed.rows[0]) });
+      const formattedOrder = formatOrderRow(refreshed.rows[0]);
+      if (prevStatus !== nextStatus && formattedOrder.email) {
+        queueEmailNonBlocking(() =>
+          sendOrderStatusEmail({
+            to: formattedOrder.email,
+            order: formattedOrder,
+            nextStatus,
+          })
+        );
+      }
+      res.json({ order: formattedOrder });
     } catch (err) {
       await client.query("ROLLBACK");
       sendRouteError(req, res, "admin_order_update", err, "Failed to update order.");
+    } finally {
+      client.release();
+    }
+  }
+);
+
+app.get(
+  "/api/admin/order-requests",
+  requireAdmin,
+  validate({ query: emptyQuerySchema }),
+  async (req, res) => {
+    try {
+      const { rows } = await pool.query(
+        `SELECT r.*,
+                o.order_number,
+                o.status AS order_status,
+                o.total_amount,
+                o.shipping_address->>'email' AS customer_email,
+                o.shipping_address->>'first_name' AS customer_first_name,
+                o.shipping_address->>'last_name' AS customer_last_name,
+                pay.method AS payment_method,
+                pay.status AS payment_status
+         FROM order_requests r
+         JOIN orders o ON o.id = r.order_id
+         LEFT JOIN payments pay ON pay.order_id = o.id
+         ORDER BY CASE WHEN r.status = 'pending' THEN 0 ELSE 1 END, r.created_at DESC`
+      );
+      res.json({ requests: rows });
+    } catch (err) {
+      sendRouteError(req, res, "admin_order_requests_list", err, "Failed to load order requests.");
+    }
+  }
+);
+
+app.patch(
+  "/api/admin/order-requests/:id",
+  requireAdmin,
+  validate({ params: idParamSchema, body: adminOrderRequestUpdateSchema }),
+  async (req, res) => {
+    const { id } = req.validated.params;
+    const { status, admin_note, refund_amount, restore_stock } = req.validated.body;
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+
+      const reqRes = await client.query(
+        `SELECT r.*, o.order_number, o.status AS order_status, o.total_amount,
+                o.stock_restored, o.shipping_address->>'email' AS customer_email,
+                pay.status AS payment_status
+         FROM order_requests r
+         JOIN orders o ON o.id = r.order_id
+         LEFT JOIN payments pay ON pay.order_id = o.id
+         WHERE r.id = $1
+         FOR UPDATE OF r, o`,
+        [id]
+      );
+      if (!reqRes.rows.length) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ error: "Request not found." });
+      }
+      const orderReq = reqRes.rows[0];
+      if (orderReq.status === "processed") {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ error: "This request has already been processed." });
+      }
+
+      let finalRefundAmount = Number(refund_amount ?? orderReq.refund_amount ?? 0);
+      if (status === "processed" || (status === "approved" && orderReq.request_type === "cancel")) {
+        if (restore_stock && !orderReq.stock_restored) {
+          await client.query(
+            `UPDATE products p
+             SET stock = p.stock + oi.quantity, updated_at = NOW()
+             FROM order_items oi
+             WHERE oi.order_id = $1 AND p.id = oi.product_id`,
+            [orderReq.order_id]
+          );
+          await client.query(
+            `UPDATE orders SET stock_restored = TRUE, updated_at = NOW() WHERE id = $1`,
+            [orderReq.order_id]
+          );
+        }
+
+        if (orderReq.request_type === "cancel") {
+          await client.query(
+            `UPDATE orders
+             SET status = 'cancelled',
+                 cancel_reason = COALESCE(NULLIF(cancel_reason, ''), $1),
+                 cancelled_at = COALESCE(cancelled_at, NOW()),
+                 updated_at = NOW()
+             WHERE id = $2`,
+            [orderReq.reason, orderReq.order_id]
+          );
+        }
+
+        if (orderReq.request_type === "refund" && status === "processed") {
+          if (finalRefundAmount <= 0) {
+            finalRefundAmount = Number(orderReq.total_amount);
+          }
+          await client.query(
+            `UPDATE payments
+             SET status = 'refunded',
+                 refund_amount = $1,
+                 refund_reason = $2,
+                 refunded_at = NOW(),
+                 updated_at = NOW()
+             WHERE order_id = $3`,
+            [finalRefundAmount, orderReq.reason, orderReq.order_id]
+          );
+        }
+      }
+
+      const updatedReq = await client.query(
+        `UPDATE order_requests
+         SET status = $1,
+             admin_note = $2,
+             refund_amount = $3,
+             processed_by = $4,
+             processed_at = NOW(),
+             updated_at = NOW()
+         WHERE id = $5
+         RETURNING *`,
+        [status, admin_note || "", finalRefundAmount, req.user.id, id]
+      );
+
+      await recordAuditLog(client, {
+        admin: req.user,
+        ip: req.ip,
+        action: `order_request.${status}`,
+        entityType: "order",
+        entityId: String(orderReq.order_id),
+        summary: `${orderReq.request_type.toUpperCase()} request #${id} for ${orderReq.order_number} → ${status}`,
+        changes: {
+          order_number: orderReq.order_number,
+          request_type: orderReq.request_type,
+          status,
+          refund_amount: finalRefundAmount,
+          admin_note,
+        },
+      });
+
+      await client.query("COMMIT");
+      invalidateCatalogCache();
+
+      if (orderReq.customer_email) {
+        const refreshed = await pool.query(
+          `${HYDRATED_ORDERS_BASE_SQL} WHERE o.id = $1 GROUP BY o.id, pay.id`,
+          [orderReq.order_id]
+        );
+        if (refreshed.rows.length) {
+          const formattedOrder = formatOrderRow(refreshed.rows[0]);
+          queueEmailNonBlocking(() =>
+            sendOrderStatusEmail({
+              to: formattedOrder.email,
+              order: formattedOrder,
+              nextStatus: formattedOrder.status,
+              note: `Your ${orderReq.request_type} request was marked ${status}.${admin_note ? ` Note: ${admin_note}` : ""}`,
+            })
+          );
+        }
+      }
+
+      res.json({ request: updatedReq.rows[0] });
+    } catch (err) {
+      await client.query("ROLLBACK");
+      sendRouteError(req, res, "admin_order_request_update", err, "Failed to process order request.");
+    } finally {
+      client.release();
+    }
+  }
+);
+
+app.get(
+  "/api/admin/shipping-rates",
+  requireAdmin,
+  validate({ query: emptyQuerySchema }),
+  async (req, res) => {
+    try {
+      const { rows } = await pool.query(
+        `SELECT * FROM shipping_rates ORDER BY CASE WHEN city = '*' THEN 1 ELSE 0 END, city ASC, min_weight_grams ASC`
+      );
+      res.json({ rates: rows });
+    } catch (err) {
+      sendRouteError(req, res, "admin_shipping_list", err, "Failed to load shipping rates.");
+    }
+  }
+);
+
+app.post(
+  "/api/admin/shipping-rates",
+  requireAdmin,
+  validate({ body: adminShippingRateCreateSchema }),
+  async (req, res) => {
+    const b = req.validated.body;
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const { rows } = await client.query(
+        `INSERT INTO shipping_rates (city, min_weight_grams, max_weight_grams, base_fee, free_above_amount, estimated_days, active)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         RETURNING *`,
+        [b.city, b.min_weight_grams, b.max_weight_grams, b.base_fee, b.free_above_amount ?? null, b.estimated_days, b.active]
+      );
+      await recordAuditLog(client, {
+        admin: req.user,
+        ip: req.ip,
+        action: "shipping_rate.create",
+        entityType: "shipping",
+        entityId: String(rows[0].id),
+        summary: `Created shipping rate for ${b.city} (Rs. ${b.base_fee})`,
+        changes: b,
+      });
+      await client.query("COMMIT");
+      res.status(201).json({ rate: rows[0] });
+    } catch (err) {
+      await client.query("ROLLBACK");
+      sendRouteError(req, res, "admin_shipping_create", err, "Failed to create shipping rate.");
+    } finally {
+      client.release();
+    }
+  }
+);
+
+app.patch(
+  "/api/admin/shipping-rates/:id",
+  requireAdmin,
+  validate({ params: idParamSchema, body: adminShippingRateUpdateSchema }),
+  async (req, res) => {
+    const { id } = req.validated.params;
+    const b = req.validated.body;
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const cur = await client.query(`SELECT * FROM shipping_rates WHERE id = $1 FOR UPDATE`, [id]);
+      if (!cur.rows.length) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ error: "Shipping rate not found." });
+      }
+      const prev = cur.rows[0];
+      const next = {
+        city: b.city ?? prev.city,
+        min_weight_grams: b.min_weight_grams ?? prev.min_weight_grams,
+        max_weight_grams: b.max_weight_grams ?? prev.max_weight_grams,
+        base_fee: b.base_fee ?? prev.base_fee,
+        free_above_amount: b.free_above_amount === undefined ? prev.free_above_amount : b.free_above_amount,
+        estimated_days: b.estimated_days ?? prev.estimated_days,
+        active: b.active ?? prev.active,
+      };
+      if (next.max_weight_grams < next.min_weight_grams) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ error: "max_weight_grams must be >= min_weight_grams." });
+      }
+      const { rows } = await client.query(
+        `UPDATE shipping_rates
+         SET city = $1, min_weight_grams = $2, max_weight_grams = $3,
+             base_fee = $4, free_above_amount = $5, estimated_days = $6, active = $7, updated_at = NOW()
+         WHERE id = $8
+         RETURNING *`,
+        [next.city, next.min_weight_grams, next.max_weight_grams, next.base_fee, next.free_above_amount, next.estimated_days, next.active, id]
+      );
+      await recordAuditLog(client, {
+        admin: req.user,
+        ip: req.ip,
+        action: "shipping_rate.update",
+        entityType: "shipping",
+        entityId: String(id),
+        summary: `Updated shipping rate #${id} (${next.city}: Rs. ${next.base_fee})`,
+        changes: b,
+      });
+      await client.query("COMMIT");
+      res.json({ rate: rows[0] });
+    } catch (err) {
+      await client.query("ROLLBACK");
+      sendRouteError(req, res, "admin_shipping_update", err, "Failed to update shipping rate.");
+    } finally {
+      client.release();
+    }
+  }
+);
+
+app.delete(
+  "/api/admin/shipping-rates/:id",
+  requireAdmin,
+  validate({ params: idParamSchema }),
+  async (req, res) => {
+    const { id } = req.validated.params;
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const { rows } = await client.query(`DELETE FROM shipping_rates WHERE id = $1 RETURNING *`, [id]);
+      if (!rows.length) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ error: "Shipping rate not found." });
+      }
+      await recordAuditLog(client, {
+        admin: req.user,
+        ip: req.ip,
+        action: "shipping_rate.delete",
+        entityType: "shipping",
+        entityId: String(id),
+        summary: `Deleted shipping rate #${id} (${rows[0].city})`,
+        changes: { city: rows[0].city },
+      });
+      await client.query("COMMIT");
+      res.json({ ok: true });
+    } catch (err) {
+      await client.query("ROLLBACK");
+      sendRouteError(req, res, "admin_shipping_delete", err, "Failed to delete shipping rate.");
     } finally {
       client.release();
     }
@@ -2679,6 +4065,51 @@ app.use("/api", (req, res) => {
     error: "API endpoint not found.",
     requestId: req.requestId,
   });
+});
+
+app.get("/robots.txt", (_req, res) => {
+  const baseUrl = String(process.env.APP_BASE_URL || `http://localhost:${PORT}`).replace(/\/$/, "");
+  res.type("text/plain").send(`User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /account\nDisallow: /checkout\nDisallow: /invoice/\n\nSitemap: ${baseUrl}/sitemap.xml\n`);
+});
+
+app.get("/sitemap.xml", async (_req, res) => {
+  const baseUrl = String(process.env.APP_BASE_URL || `http://localhost:${PORT}`).replace(/\/$/, "");
+  const staticPaths = ["/", "/shop", "/track", "/privacy", "/terms", "/returns", "/cookies"];
+  try {
+    const { rows } = await pool.query(
+      `SELECT p.id, p.name, p.updated_at
+       FROM products p
+       WHERE p.status = 'active'
+       ORDER BY p.id`
+    );
+    const slugify = (value) =>
+      String(value)
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "");
+    const escapeXml = (value) =>
+      String(value)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+    const urls = staticPaths.map(
+      (route) => `<url><loc>${escapeXml(`${baseUrl}${route}`)}</loc></url>`
+    );
+    for (const product of rows) {
+      const slug = slugify(product.name) || "product";
+      urls.push(
+        `<url><loc>${escapeXml(`${baseUrl}/product/${slug}-${product.id}`)}</loc>${
+          product.updated_at
+            ? `<lastmod>${new Date(product.updated_at).toISOString()}</lastmod>`
+            : ""
+        }</url>`
+      );
+    }
+    res.type("application/xml").send(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls.join("")}</urlset>\n`);
+  } catch (err) {
+    logServerError(_req, "sitemap", err);
+    res.status(500).send("Could not generate sitemap.");
+  }
 });
 
 if (fs.existsSync(path.join(DIST_DIR, "index.html"))) {

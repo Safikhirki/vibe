@@ -281,6 +281,12 @@ export function Footer() {
 
       <div className="border-t border-white/10 py-5 text-center text-xs text-[#aaa]">
         © 2026 VIBE.pk. All vibes reserved. <span className="mx-2">·</span> Nationwide Delivery Across Pakistan
+        <div className="mt-3 flex flex-wrap justify-center gap-4">
+          <Link to="/privacy" className="hover:text-white">Privacy Policy</Link>
+          <Link to="/terms" className="hover:text-white">Terms</Link>
+          <Link to="/returns" className="hover:text-white">Returns</Link>
+          <Link to="/cookies" className="hover:text-white">Cookie Notice</Link>
+        </div>
       </div>
     </footer>
   );

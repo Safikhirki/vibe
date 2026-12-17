@@ -33,10 +33,13 @@ async function ensureDb() {
 
 async function resetSchema(client) {
   await client.query("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
+  await client.query("GRANT ALL ON SCHEMA public TO PUBLIC;");
 }
 
 async function runAll() {
   process.env.PGDATABASE = TEST_DB;
+  process.env.PGUSER = base.user || process.env.USER || "safiullah";
+  process.env.PGPASSWORD = base.password || "";
   const db = await import(`./db.js?t=${Date.now()}`);
   try {
     await db.runMigrations();
@@ -104,6 +107,8 @@ test("migrations", async (t) => {
       await client.query(fs.readFileSync(path.join(MIGRATIONS_DIR, f), "utf8"));
       await client.query("INSERT INTO schema_migrations (version) VALUES ($1)", [f]);
     }
+    await client.query("GRANT ALL ON ALL TABLES IN SCHEMA public TO PUBLIC");
+    await client.query("GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO PUBLIC");
     const cat = await client.query(
       "INSERT INTO categories (name, slug) VALUES ('Kitchen','kitchen') RETURNING id"
     );

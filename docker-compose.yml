@@ -1,0 +1,35 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: vibe_pk
+      POSTGRES_USER: vibe
+      POSTGRES_PASSWORD: ${PGPASSWORD:-change_me}
+    volumes:
+      - vibe_pg_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vibe -d vibe_pk"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://vibe:${PGPASSWORD:-change_me}@postgres:5432/vibe_pk
+      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:3001}
+      VIBE_JWT_SECRET: ${VIBE_JWT_SECRET}
+      ADMIN_EMAIL: ${ADMIN_EMAIL}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3001}
+    ports:
+      - "3001:3001"
+
+volumes:
+  vibe_pg_data:

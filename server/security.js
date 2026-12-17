@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import * as Sentry from "@sentry/node";
 import helmet from "helmet";
 import rateLimit from "express-rate-limit";
 
@@ -37,6 +38,11 @@ export function logServerError(req, context, err) {
     stack: err?.stack,
   };
   console.error(JSON.stringify(entry));
+  if (process.env.SENTRY_DSN) {
+    Sentry.captureException(err, {
+      tags: { context, requestId: req?.requestId || "unknown" },
+    });
+  }
 }
 
 // ================= HELMET + CONTENT SECURITY POLICY =================

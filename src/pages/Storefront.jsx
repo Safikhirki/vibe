@@ -15,9 +15,19 @@ import {
   CheckCircle2,
   PackageCheck,
 } from "lucide-react";
+
+export function productPath(product) {
+  const slug =
+    String(product?.name || "product")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "") || "product";
+  return `/product/${slug}-${product.id}`;
+}
 import { useStore } from "../context/StoreContext";
 import { apiFetch, money, PAYMENT_LABELS } from "../api";
 import { ProductVisual } from "../components/Layout";
+import { Seo } from "../components/Seo";
 
 export function SectionTitle({ eyebrow, title, sub, link }) {
   return (
@@ -80,7 +90,7 @@ export function ProductCard({ p }) {
   return (
     <article className="group flex flex-col overflow-hidden rounded-2xl border border-[#eee8f3] bg-white transition hover:-translate-y-1 hover:shadow-[0_18px_50px_#25103b12]">
       <div className={`relative grid h-44 place-items-center sm:h-56 ${p.color}`}>
-        <Link to={`/product/${p.id}`} className="grid place-items-center">
+        <Link to={productPath(p)} className="grid place-items-center">
           <ProductVisual product={p} />
         </Link>
 
@@ -121,7 +131,7 @@ export function ProductCard({ p }) {
           </span>
         </div>
 
-        <Link to={`/product/${p.id}`} className="block text-sm font-bold transition hover:text-vibe">
+        <Link to={productPath(p)} className="block text-sm font-bold transition hover:text-vibe">
           {p.name}
         </Link>
 
@@ -446,7 +456,8 @@ export function Shop() {
 }
 
 export function ProductDetail() {
-  const { id } = useParams();
+  const { slugAndId } = useParams();
+  const id = String(slugAndId || "").replace(/^.*-/, "");
   const { products, add, toggleWish, wishlist, user, refreshProducts, notify } = useStore();
   const [detail, setDetail] = useState(null);
   const [reviews, setReviews] = useState([]);
@@ -529,7 +540,32 @@ export function ProductDetail() {
     }
   };
 
+  const canonicalUrl =
+    typeof window !== "undefined" ? `${window.location.origin}${productPath(p)}` : productPath(p);
+
   return (
+    <>
+      <Seo
+        title={`${p.name} — VIBE.pk`}
+        description={p.description || `${p.name} at VIBE.pk`}
+        canonical={canonicalUrl}
+        image={p.image_url}
+        type="product"
+        jsonLd={{
+          "@context": "https://schema.org",
+          "@type": "Product",
+          name: p.name,
+          description: p.description || "",
+          image: p.image_url ? [p.image_url] : [],
+          sku: p.sku,
+          offers: {
+            "@type": "Offer",
+            priceCurrency: "PKR",
+            price: p.price,
+            availability: p.stock > 0 ? "https://schema.org/InStock" : "https://schema.org/OutOfStock",
+          },
+        }}
+      />
     <main className="mx-auto max-w-[1200px] px-5 py-10 sm:px-8">
       <p className="mb-8 text-xs text-[#888]">
         <Link to="/" className="hover:text-vibe">HOME</Link> /{" "}
@@ -774,6 +810,7 @@ export function ProductDetail() {
         </div>
       </section>
     </main>
+    </>
   );
 }
 
@@ -920,7 +957,7 @@ export function Cart() {
                     )}
                   </div>
                   <div>
-                    <Link to={`/product/${p.id}`} className="text-sm font-bold hover:text-vibe">
+                    <Link to={productPath(p)} className="text-sm font-bold hover:text-vibe">
                       {p.name}
                     </Link>
                     <p className="mt-1 text-xs text-[#777]">{money(p.price)} each</p>
@@ -1065,11 +1102,41 @@ export function Checkout() {
 
   const [payment, setPayment] = useState("cod");
   const [paymentRef, setPaymentRef] = useState("");
+  const [codOtpSent, setCodOtpSent] = useState(false);
+  const [codOtp, setCodOtp] = useState("");
+  const [codDevOtp, setCodDevOtp] = useState("");
+  const [codToken, setCodToken] = useState("");
+  const [codVerifiedPhone, setCodVerifiedPhone] = useState("");
+  const [otpLoading, setOtpLoading] = useState(false);
+  const [shippingQuote, setShippingQuote] = useState({
+    fee: 250,
+    estimated_days: "3-5 business days",
+  });
   const [submitting, setSubmitting] = useState(false);
   const [placedOrder, setPlacedOrder] = useState(null);
+  const [paymentSession, setPaymentSession] = useState(null);
 
   const subtotal = cart.reduce((s, x) => s + x.price * x.qty, 0);
-  const delivery = subtotal === 0 || subtotal >= 3000 ? 0 : 250;
+  const totalWeightGrams = cart.reduce(
+    (s, x) => s + Number(x.weight_grams ?? 500) * x.qty,
+    0
+  );
+
+  useEffect(() => {
+    if (!cart.length) return;
+    const qs = new URLSearchParams({
+      city: form.city || "",
+      weightGrams: String(totalWeightGrams),
+      subtotal: String(subtotal),
+    });
+    apiFetch(`/api/shipping/quote?${qs.toString()}`)
+      .then((d) => {
+        if (d.quote) setShippingQuote(d.quote);
+      })
+      .catch(() => {});
+  }, [form.city, totalWeightGrams, subtotal, cart.length]);
+
+  const delivery = cart.length === 0 ? 0 : Number(shippingQuote.fee ?? (subtotal >= 3000 ? 0 : 250));
   let discount = 0;
   if (appliedPromo && subtotal >= appliedPromo.min_order) {
     discount =
@@ -1084,9 +1151,52 @@ export function Checkout() {
   const idemRef = useRef({ sig: "", key: "" });
   const submittingRef = useRef(false);
 
+  const sendCodOtp = async () => {
+    if (!form.phone.trim()) {
+      return notify("Please enter your phone number first.", "error");
+    }
+    setOtpLoading(true);
+    try {
+      const res = await apiFetch("/api/checkout/cod/request-otp", {
+        method: "POST",
+        body: { phone: form.phone },
+      });
+      setCodOtpSent(true);
+      setCodToken("");
+      setCodVerifiedPhone("");
+      if (res.dev_otp) setCodDevOtp(res.dev_otp);
+      notify("Verification code sent to your phone.", "success");
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setOtpLoading(false);
+    }
+  };
+
+  const verifyCodOtp = async () => {
+    if (!codOtp.trim()) return;
+    setOtpLoading(true);
+    try {
+      const res = await apiFetch("/api/checkout/cod/verify-otp", {
+        method: "POST",
+        body: { phone: form.phone, otp: codOtp.trim() },
+      });
+      setCodToken(res.cod_verification_token);
+      setCodVerifiedPhone(form.phone);
+      notify("Phone number verified for COD!", "success");
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setOtpLoading(false);
+    }
+  };
+
   const submit = async (e) => {
     e.preventDefault();
     if (!cart.length || submittingRef.current) return;
+    if (payment === "cod" && (!codToken || codVerifiedPhone !== form.phone)) {
+      return notify("Please verify your phone number with OTP for Cash on Delivery.", "error");
+    }
     submittingRef.current = true;
     setSubmitting(true);
     try {
@@ -1094,6 +1204,7 @@ export function Checkout() {
         ...form,
         payment_method: payment,
         payment_reference: paymentRef,
+        cod_verification_token: payment === "cod" ? codToken : "",
         promo_code: discount > 0 ? appliedPromo.code : "",
         items: cart.map((x) => ({ id: x.id, qty: x.qty })),
       };
@@ -1108,6 +1219,7 @@ export function Checkout() {
       });
       idemRef.current = { sig: "", key: "" };
       setPlacedOrder(data.order);
+      setPaymentSession(data.payment_session || null);
       clearCart();
       refreshProducts();
       notify(`Order ${data.order.order_number} confirmed!`, "success");
@@ -1162,12 +1274,27 @@ export function Checkout() {
           </div>
 
           <div className="mt-7 flex flex-wrap justify-center gap-3">
+            {paymentSession?.checkoutUrl && (
+              <a
+                href={paymentSession.checkoutUrl}
+                className="inline-flex items-center gap-2 rounded-lg bg-ink px-6 py-4 text-xs font-extrabold text-lime transition hover:bg-vibe hover:text-white"
+              >
+                COMPLETE GATEWAY PAYMENT
+              </a>
+            )}
             <Link
               to={`/track/${placedOrder.order_number}`}
               state={{ contact: placedOrder.email }}
               className="inline-flex items-center gap-2 rounded-lg bg-vibe px-6 py-4 text-xs font-extrabold text-white transition hover:bg-indigo"
             >
               <PackageCheck size={16} /> TRACK ORDER LIVE
+            </Link>
+            <Link
+              to={`/invoice/${placedOrder.order_number}`}
+              state={{ contact: placedOrder.email }}
+              className="inline-flex items-center gap-2 rounded-lg border border-[#e8e1ee] px-6 py-4 text-xs font-extrabold transition hover:border-vibe"
+            >
+              PRINT INVOICE
             </Link>
             <button
               onClick={() => navigate("/shop")}
@@ -1308,9 +1435,10 @@ export function Checkout() {
             <h2 className="mb-4 font-display text-2xl font-bold">Payment method</h2>
             <div className="space-y-3">
               {[
-                ["cod", "Cash on Delivery (COD)", "Pay in cash at your doorstep anywhere in Pakistan."],
-                ["jazzcash", "JazzCash Mobile Wallet", "Send to 0300-8423000 (VIBE Retail PK) & enter TID below."],
-                ["easypaisa", "Easypaisa Mobile Wallet", "Send to 0345-8423000 (VIBE Retail PK) & enter TID below."],
+                ["cod", "Cash on Delivery (COD)", "Pay in cash at your doorstep anywhere in Pakistan (phone OTP required)."],
+                ["safepay", "Safepay (Card / Bank / Wallet)", "Instant online checkout via Safepay — verified automatically by webhook."],
+                ["jazzcash", "JazzCash Mobile Wallet", "Pay online via JazzCash gateway or enter TID below."],
+                ["easypaisa", "Easypaisa Mobile Wallet", "Pay online via Easypaisa gateway or enter TID below."],
                 ["bank", "Bank Transfer (IBFT / Raast)", "Meezan Bank IBAN: PK36MEZN0002340108423000 · Title: VIBE.PK"],
               ].map(([key, title, desc]) => (
                 <label
@@ -1334,14 +1462,67 @@ export function Checkout() {
               ))}
             </div>
 
-            {payment !== "cod" && (
+            {payment === "cod" && (
+              <div className="mt-4 rounded-xl border border-[#e8e1ee] bg-[#fbf9fd] p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-extrabold text-ink">
+                      COD Phone Verification
+                    </p>
+                    <p className="text-[11px] text-[#68636e]">
+                      Verify {form.phone || "your phone"} to prevent fake COD orders.
+                    </p>
+                  </div>
+                  {codToken && codVerifiedPhone === form.phone ? (
+                    <span className="rounded-full bg-emerald-100 px-3 py-1 text-[11px] font-bold text-emerald-800">
+                      Phone Verified
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={otpLoading}
+                      onClick={sendCodOtp}
+                      className="rounded-lg bg-ink px-4 py-2 text-[11px] font-extrabold text-lime transition hover:bg-vibe hover:text-white disabled:opacity-50"
+                    >
+                      {codOtpSent ? "RESEND OTP" : "SEND OTP"}
+                    </button>
+                  )}
+                </div>
+                {codOtpSent && !(codToken && codVerifiedPhone === form.phone) && (
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <input
+                      value={codOtp}
+                      onChange={(e) => setCodOtp(e.target.value)}
+                      placeholder="Enter 6-digit OTP"
+                      maxLength={6}
+                      className="w-44 rounded-lg border border-[#e8e1ee] bg-white px-3 py-2 text-xs outline-none focus:border-vibe"
+                    />
+                    <button
+                      type="button"
+                      disabled={otpLoading}
+                      onClick={verifyCodOtp}
+                      className="rounded-lg bg-vibe px-4 py-2 text-xs font-extrabold text-white"
+                    >
+                      VERIFY OTP
+                    </button>
+                    {codDevOtp && (
+                      <span className="text-[11px] font-mono text-[#68636e]">
+                        Dev OTP: <b>{codDevOtp}</b>
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {payment === "bank" && (
               <label className="mt-4 block text-xs font-bold">
                 Transaction / Reference ID <span className="text-vibe">*</span>
                 <input
                   required
                   value={paymentRef}
                   onChange={(e) => setPaymentRef(e.target.value)}
-                  placeholder="Enter your Wallet TID or Bank Reference #"
+                  placeholder="Enter your Bank IBFT / Raast Reference #"
                   className="mt-2 w-full rounded-lg border border-[#e8e1ee] px-4 py-3 text-sm font-normal outline-none focus:border-vibe"
                 />
               </label>
@@ -1384,7 +1565,9 @@ export function Checkout() {
               </div>
             )}
             <div className="flex justify-between">
-              <span className="text-[#68636e]">Delivery</span>
+              <span className="text-[#68636e]">
+                Delivery ({form.city || "Pakistan"} · {shippingQuote.estimated_days || "2-4 days"})
+              </span>
               <b>{delivery === 0 ? "FREE" : money(delivery)}</b>
             </div>
           </div>

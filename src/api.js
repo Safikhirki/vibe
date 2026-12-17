@@ -84,6 +84,10 @@ async function tryRefreshSession() {
 export async function apiFetch(path, options = {}, _retried = false) {
   const method = String(options.method || "GET").toUpperCase();
   const isMutating = !["GET", "HEAD", "OPTIONS"].includes(method);
+  const isFormData =
+    typeof FormData !== "undefined" &&
+    options.body !== undefined &&
+    options.body instanceof FormData;
 
   let csrfToken = "";
   if (isMutating) {
@@ -91,7 +95,7 @@ export async function apiFetch(path, options = {}, _retried = false) {
   }
 
   const headers = {
-    ...(options.body !== undefined ? { "Content-Type": "application/json" } : {}),
+    ...(options.body !== undefined && !isFormData ? { "Content-Type": "application/json" } : {}),
     ...(isMutating && csrfToken ? { "X-CSRF-Token": csrfToken } : {}),
     ...(options.headers || {}),
   };
@@ -102,7 +106,7 @@ export async function apiFetch(path, options = {}, _retried = false) {
     credentials: "include",
     headers,
     body:
-      options.body !== undefined && typeof options.body !== "string"
+      options.body !== undefined && typeof options.body !== "string" && !isFormData
         ? JSON.stringify(options.body)
         : options.body,
   });
@@ -167,6 +171,7 @@ export const STATUS_STYLES = {
 
 export const PAYMENT_LABELS = {
   cod: "Cash on Delivery (COD)",
+  safepay: "Safepay (Card / Bank / Wallet)",
   jazzcash: "JazzCash Wallet",
   easypaisa: "Easypaisa Wallet",
   bank: "Bank Transfer (IBFT / Raast)",

@@ -13,6 +13,7 @@ import {
   REFRESH_TOKEN_TTL_MS,
 } from "./auth.js";
 import { AppError } from "./security.js";
+import { calculateDiscount } from "./pricing.js";
 
 const { Pool } = pg;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -66,6 +67,24 @@ export function formatProductRow(row) {
     reviewCount > 0 && row.rating_avg != null
       ? Number(Number(row.rating_avg).toFixed(1))
       : Number(attrs.rating || 0);
+  const rawImages = Array.isArray(row.images) ? row.images : [];
+  const images = rawImages.length
+    ? rawImages
+    : attrs.image_url
+    ? [{ id: 0, url: attrs.image_url, storage_key: "", alt_text: row.name, sort_order: 0 }]
+    : [];
+  const variants = Array.isArray(row.variants)
+    ? row.variants.map((v) => ({
+        id: Number(v.id),
+        sku: v.sku,
+        size: v.size || "",
+        color: v.color || "",
+        price: Number(v.price),
+        stock: Number(v.stock),
+        active: Boolean(v.active),
+      }))
+    : [];
+
   return {
     id: row.id,
     category_id: row.category_id,
@@ -80,11 +99,14 @@ export function formatProductRow(row) {
     active: row.status === "active" ? 1 : 0,
     featured: attrs.featured ? 1 : 0,
     emoji: attrs.emoji || "✨",
-    image_url: attrs.image_url || "",
+    image_url: images[0]?.url || attrs.image_url || "",
+    images,
+    variants,
     tag: attrs.tag || "NEW",
     color: attrs.color || "bg-[#F1E7FF]",
     rating,
     reviews_count: reviewCount,
+    weight_grams: Number(row.weight_grams ?? 500),
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
@@ -132,6 +154,18 @@ export function formatOrderRow(row) {
     payment_method: row.payment_method || "cod",
     payment_status: row.payment_status || "pending",
     payment_reference: row.transaction_ref || "",
+    gateway: row.gateway || "",
+    gateway_session_id: row.gateway_session_id || "",
+    webhook_verified: Boolean(row.webhook_verified),
+    refund_amount: Number(row.refund_amount || 0),
+    refund_reason: row.refund_reason || "",
+    refunded_at: row.refunded_at || null,
+    courier_name: row.courier_name || "",
+    tracking_number: row.tracking_number || "",
+    tracking_url: row.tracking_url || "",
+    cod_phone_verified: Boolean(row.cod_phone_verified),
+    cancel_reason: row.cancel_reason || "",
+    cancelled_at: row.cancelled_at || null,
     created_at:
       row.created_at instanceof Date
         ? row.created_at.toISOString().slice(0, 16).replace("T", " ")
@@ -142,6 +176,9 @@ export function formatOrderRow(row) {
       return {
         id: it.id,
         product_id: it.product_id,
+        variant_id: it.variant_id || snap.variant_id || null,
+        variant_size: snap.variant_size || "",
+        variant_color: snap.variant_color || "",
         product_name: snap.name || "Product",
         product_sku: snap.sku || "",
         product_emoji: snap.emoji || "✨",
@@ -168,6 +205,9 @@ export function formatTrackedOrderRow(row) {
     delivery_fee: full.delivery_fee,
     total: full.total,
     promo_code: full.promo_code,
+    courier_name: full.courier_name,
+    tracking_number: full.tracking_number,
+    tracking_url: full.tracking_url,
     created_at: full.created_at,
     updated_at: full.updated_at,
     items: full.items.map((it) => ({
@@ -379,7 +419,9 @@ export async function issueOneTimeAuthToken(
 
 const PRODUCT_SELECT_SQL = `
   SELECT p.*, c.name AS category_name, c.slug AS category_slug,
-         rv.rating_avg, COALESCE(rv.review_count, 0)::int AS review_count
+         rv.rating_avg, COALESCE(rv.review_count, 0)::int AS review_count,
+         COALESCE(pi.images, '[]'::json) AS images,
+         COALESCE(pv.variants, '[]'::json) AS variants
   FROM products p
   JOIN categories c ON c.id = p.category_id
   LEFT JOIN LATERAL (
@@ -387,6 +429,34 @@ const PRODUCT_SELECT_SQL = `
     FROM reviews r
     WHERE r.product_id = p.id AND r.status = 'approved'
   ) rv ON TRUE
+  LEFT JOIN LATERAL (
+    SELECT json_agg(
+      json_build_object(
+        'id', img.id,
+        'url', img.url,
+        'storage_key', img.storage_key,
+        'alt_text', img.alt_text,
+        'sort_order', img.sort_order
+      ) ORDER BY img.sort_order ASC, img.id ASC
+    ) AS images
+    FROM product_images img
+    WHERE img.product_id = p.id
+  ) pi ON TRUE
+  LEFT JOIN LATERAL (
+    SELECT json_agg(
+      json_build_object(
+        'id', v.id,
+        'sku', v.sku,
+        'size', v.size,
+        'color', v.color,
+        'price', v.price,
+        'stock', v.stock,
+        'active', v.active
+      ) ORDER BY v.id ASC
+    ) AS variants
+    FROM product_variants v
+    WHERE v.product_id = p.id
+  ) pv ON TRUE
 `;
 
 function escapeLike(input) {
@@ -399,6 +469,20 @@ export async function getProductById(clientOrPool, id) {
     [id]
   );
   return rows.length ? formatProductRow(rows[0]) : null;
+}
+
+export async function getRelatedProducts(clientOrPool, product, limit = 4) {
+  if (!product) return [];
+  const { rows } = await clientOrPool.query(
+    `${PRODUCT_SELECT_SQL}
+     WHERE p.status = 'active' AND p.id <> $1
+     ORDER BY CASE WHEN p.category_id = $2 THEN 0 ELSE 1 END,
+              COALESCE((p.attributes->>'featured')::boolean, FALSE) DESC,
+              p.id DESC
+     LIMIT $3`,
+    [product.id, product.category_id, limit]
+  );
+  return rows.map(formatProductRow);
 }
 
 export async function listProductsForAdmin(limit = 2000) {
@@ -588,10 +672,11 @@ export async function evaluatePromo(
       throw new AppError(400, `You have already used promo code "${promo.code}".`);
     }
   }
-  const discount =
-    promo.type === "percent"
-      ? Math.round((subtotal * promo.value) / 100)
-      : Math.min(subtotal, promo.value);
+  const discount = calculateDiscount({
+    subtotal,
+    type: promo.type,
+    value: Number(promo.value),
+  });
   return { promo: formatPromoRow(promo), discount };
 }
 
@@ -1105,6 +1190,52 @@ export async function ensureProductionAdmin() {
   } finally {
     client.release();
   }
+}
+
+export async function calculateShippingFee(
+  executor,
+  { city = "", totalWeightGrams = 0, subtotal = 0 }
+) {
+  const cleanCity = String(city || "").trim();
+  const weight = Math.max(0, Math.round(Number(totalWeightGrams || 0)));
+  const sub = Math.max(0, Math.round(Number(subtotal || 0)));
+
+  const { rows } = await executor.query(
+    `SELECT *
+     FROM shipping_rates
+     WHERE active = TRUE
+       AND min_weight_grams <= $2
+       AND max_weight_grams >= $2
+       AND (LOWER(city) = LOWER($1) OR city = '*')
+     ORDER BY CASE WHEN LOWER(city) = LOWER($1) THEN 0 ELSE 1 END,
+              base_fee ASC,
+              id ASC
+     LIMIT 1`,
+    [cleanCity, weight]
+  );
+
+  if (!rows.length) {
+    const fee = sub >= 3000 ? 0 : 250;
+    return {
+      fee,
+      free_above_amount: 3000,
+      estimated_days: "3-5 business days",
+      rate_city: "*",
+    };
+  }
+
+  const rate = rows[0];
+  const freeAbove =
+    rate.free_above_amount != null ? Number(rate.free_above_amount) : null;
+  const fee = freeAbove != null && sub >= freeAbove ? 0 : Number(rate.base_fee);
+
+  return {
+    fee,
+    base_fee: Number(rate.base_fee),
+    free_above_amount: freeAbove,
+    estimated_days: rate.estimated_days || "2-4 business days",
+    rate_city: rate.city,
+  };
 }
 
 export async function initDatabase() {

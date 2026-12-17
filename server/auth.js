@@ -387,6 +387,11 @@ export function ensureCsrfCookie(req, res) {
 export function csrfMiddleware(req, res, next) {
   req.cookies = parseCookies(req.headers.cookie);
 
+  // Server-to-server payment gateway webhooks authenticate via HMAC signature, not browser CSRF cookies
+  if (req.path.startsWith("/payments/webhook/")) {
+    return next();
+  }
+
   if (["GET", "HEAD", "OPTIONS"].includes(req.method)) {
     ensureCsrfCookie(req, res);
     return next();

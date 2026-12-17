@@ -19,6 +19,7 @@ import {
   Mail,
   ShieldCheck,
   History,
+  Truck,
 } from "lucide-react";
 import { useStore } from "../context/StoreContext";
 import {
@@ -93,6 +94,14 @@ export function AdminDashboard() {
   const [editingProduct, setEditingProduct] = useState(null);
   const [productModalOpen, setProductModalOpen] = useState(false);
   const [savingProduct, setSavingProduct] = useState(false);
+  const [uploadingImages, setUploadingImages] = useState(false);
+  const [variantDraft, setVariantDraft] = useState({
+    sku: "",
+    size: "",
+    color: "",
+    price: 0,
+    stock: 0,
+  });
 
   // Promo form
   const [promoForm, setPromoForm] = useState({
@@ -104,6 +113,17 @@ export function AdminDashboard() {
     per_user_limit: 1,
   });
   const [reviews, setReviews] = useState([]);
+  const [orderRequests, setOrderRequests] = useState([]);
+  const [shippingRates, setShippingRates] = useState([]);
+  const [courierDrafts, setCourierDrafts] = useState({});
+  const [rateForm, setRateForm] = useState({
+    city: "",
+    min_weight_grams: 0,
+    max_weight_grams: 3000,
+    base_fee: 200,
+    free_above_amount: 3000,
+    estimated_days: "2-4 business days",
+  });
 
   // Admin gate login & 2FA state
   const [loginEmail, setLoginEmail] = useState("");
@@ -126,7 +146,7 @@ export function AdminDashboard() {
     if (user?.role !== "admin") return;
     setLoading(true);
     try {
-      const [s, o, p, c, pr, sub, al, rv] = await Promise.all([
+      const [s, o, p, c, pr, sub, al, rv, orq, sr] = await Promise.all([
         apiFetch("/api/admin/stats"),
         apiFetch("/api/admin/orders"),
         apiFetch("/api/admin/products"),
@@ -135,6 +155,8 @@ export function AdminDashboard() {
         apiFetch("/api/admin/subscribers"),
         apiFetch("/api/admin/audit-logs?limit=50"),
         apiFetch("/api/admin/reviews"),
+        apiFetch("/api/admin/order-requests"),
+        apiFetch("/api/admin/shipping-rates"),
       ]);
       setStats(s);
       setOrders(o.orders || []);
@@ -144,6 +166,8 @@ export function AdminDashboard() {
       setSubscribers(sub.subscribers || []);
       setAuditLogs(al.logs || []);
       setReviews(rv.reviews || []);
+      setOrderRequests(orq.requests || []);
+      setShippingRates(sr.rates || []);
     } catch (err) {
       notify(err.message, "error");
     } finally {
@@ -378,6 +402,78 @@ export function AdminDashboard() {
       active: Boolean(p.active),
     });
     setProductModalOpen(true);
+  };
+
+  const handleUploadImages = async (files) => {
+    if (!editingProduct?.id || !files?.length) return;
+    setUploadingImages(true);
+    try {
+      const form = new FormData();
+      [...files].slice(0, 5).forEach((file) => form.append("images", file));
+      const res = await apiFetch(`/api/admin/products/${editingProduct.id}/images`, {
+        method: "POST",
+        body: form,
+      });
+      setEditingProduct((prev) => ({
+        ...prev,
+        images: [...(prev.images || []), ...(res.images || [])],
+      }));
+      notify("Images uploaded", "success");
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setUploadingImages(false);
+    }
+  };
+
+  const handleDeleteImage = async (imageId) => {
+    try {
+      await apiFetch(
+        `/api/admin/products/${editingProduct.id}/images/${imageId}`,
+        { method: "DELETE" }
+      );
+      setEditingProduct((prev) => ({
+        ...prev,
+        images: (prev.images || []).filter((image) => image.id !== imageId),
+      }));
+      notify("Image deleted", "success");
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
+
+  const handleCreateVariant = async () => {
+    if (!editingProduct?.id) return;
+    try {
+      const res = await apiFetch(
+        `/api/admin/products/${editingProduct.id}/variants`,
+        { method: "POST", body: variantDraft }
+      );
+      setEditingProduct((prev) => ({
+        ...prev,
+        variants: [...(prev.variants || []), res.variant],
+      }));
+      setVariantDraft({ sku: "", size: "", color: "", price: 0, stock: 0 });
+      notify("Variant created", "success");
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
+
+  const handleDeleteVariant = async (variantId) => {
+    try {
+      await apiFetch(
+        `/api/admin/products/${editingProduct.id}/variants/${variantId}`,
+        { method: "DELETE" }
+      );
+      setEditingProduct((prev) => ({
+        ...prev,
+        variants: (prev.variants || []).filter((variant) => variant.id !== variantId),
+      }));
+      notify("Variant deleted", "success");
+    } catch (err) {
+      notify(err.message, "error");
+    }
   };
 
   const handleSaveProduct = async (e) => {
@@ -626,6 +722,7 @@ export function AdminDashboard() {
             ["orders", `Orders (${orders.length})`, ShoppingBag],
             ["products", `Products & Stock (${adminProducts.length})`, Package],
             ["promos", `Promos & Customers`, Users],
+            ["shipping", `Requests & Shipping`, Truck],
             ["audit", `Audit & Security (${auditLogs.length})`, ShieldCheck],
           ].map(([key, label, Icon]) => (
             <button
@@ -1006,7 +1103,69 @@ export function AdminDashboard() {
                             <p className="mt-2 text-[#68636e]">
                               Payment: <b>{PAYMENT_LABELS[o.payment_method]}</b>
                               {o.payment_reference && ` · Ref: ${o.payment_reference}`}
+                              {o.webhook_verified && " · Webhook Verified"}
+                              {o.cod_phone_verified && " · COD Phone OTP Verified"}
                             </p>
+                            <div className="mt-3 flex flex-wrap items-center gap-2">
+                              <input
+                                value={courierDrafts[o.id]?.courier_name ?? o.courier_name ?? ""}
+                                onChange={(e) =>
+                                  setCourierDrafts((prev) => ({
+                                    ...prev,
+                                    [o.id]: {
+                                      courier_name: e.target.value,
+                                      tracking_number:
+                                        prev[o.id]?.tracking_number ?? o.tracking_number ?? "",
+                                    },
+                                  }))
+                                }
+                                placeholder="Courier (TCS, Leopards...)"
+                                className="w-40 rounded-lg border border-[#e8e1ee] bg-white px-2.5 py-1.5 text-[11px] outline-none focus:border-vibe"
+                              />
+                              <input
+                                value={courierDrafts[o.id]?.tracking_number ?? o.tracking_number ?? ""}
+                                onChange={(e) =>
+                                  setCourierDrafts((prev) => ({
+                                    ...prev,
+                                    [o.id]: {
+                                      courier_name:
+                                        prev[o.id]?.courier_name ?? o.courier_name ?? "",
+                                      tracking_number: e.target.value,
+                                    },
+                                  }))
+                                }
+                                placeholder="Tracking #"
+                                className="w-40 rounded-lg border border-[#e8e1ee] bg-white px-2.5 py-1.5 text-[11px] outline-none focus:border-vibe"
+                              />
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    const d = courierDrafts[o.id] || {};
+                                    await apiFetch(`/api/admin/orders/${o.id}`, {
+                                      method: "PATCH",
+                                      body: {
+                                        courier_name: d.courier_name ?? o.courier_name ?? "",
+                                        tracking_number: d.tracking_number ?? o.tracking_number ?? "",
+                                      },
+                                    });
+                                    notify("Courier tracking saved.", "success");
+                                    loadAll();
+                                  } catch (err) {
+                                    notify(err.message, "error");
+                                  }
+                                }}
+                                className="rounded-lg bg-ink px-3 py-1.5 text-[11px] font-bold text-lime hover:bg-vibe hover:text-white"
+                              >
+                                Save Tracking
+                              </button>
+                              <Link
+                                to={`/invoice/${o.order_number}`}
+                                className="rounded-lg border border-[#e8e1ee] px-3 py-1.5 text-[11px] font-bold hover:border-vibe"
+                              >
+                                Print Invoice
+                              </Link>
+                            </div>
                           </div>
 
                           <div className="rounded-xl bg-[#fbf9fd] p-3.5">
@@ -1413,6 +1572,208 @@ export function AdminDashboard() {
           </div>
         )}
 
+        {/* ================= REQUESTS & SHIPPING RATES TAB ================= */}
+        {tab === "shipping" && (
+          <div className="grid gap-6 lg:grid-cols-2">
+            <div className="rounded-2xl border border-[#eee8f3] bg-white p-6">
+              <h3 className="font-display text-lg font-bold">
+                Cancel & Refund Requests ({orderRequests.length})
+              </h3>
+              {orderRequests.length === 0 ? (
+                <p className="mt-4 text-xs text-[#777]">No customer cancel or refund requests.</p>
+              ) : (
+                <div className="mt-4 space-y-3">
+                  {orderRequests.map((r) => (
+                    <div key={r.id} className="rounded-xl border border-[#eee8f3] p-4 text-xs">
+                      <div className="flex items-center justify-between">
+                        <b>
+                          {r.order_number} · {r.request_type.toUpperCase()}
+                        </b>
+                        <span className="rounded-full bg-[#f8f4fc] px-2.5 py-0.5 text-[10px] font-bold uppercase text-vibe">
+                          {r.status}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[#68636e]">
+                        {r.customer_first_name} {r.customer_last_name} ({r.customer_email}) ·{" "}
+                        {money(r.total_amount)}
+                      </p>
+                      <p className="mt-2 rounded-lg bg-[#fbf9fd] p-2 text-[#5c5663]">
+                        "{r.reason}"
+                      </p>
+                      {r.status === "pending" && (
+                        <div className="mt-3 flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await apiFetch(`/api/admin/order-requests/${r.id}`, {
+                                  method: "PATCH",
+                                  body: {
+                                    status: "processed",
+                                    refund_amount:
+                                      r.request_type === "refund" ? Number(r.total_amount) : 0,
+                                    restore_stock: true,
+                                  },
+                                });
+                                notify("Request processed.", "success");
+                                loadAll();
+                              } catch (err) {
+                                notify(err.message, "error");
+                              }
+                            }}
+                            className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white"
+                          >
+                            {r.request_type === "refund" ? "Process Refund" : "Approve Cancel"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await apiFetch(`/api/admin/order-requests/${r.id}`, {
+                                  method: "PATCH",
+                                  body: { status: "rejected" },
+                                });
+                                notify("Request rejected.", "info");
+                                loadAll();
+                              } catch (err) {
+                                notify(err.message, "error");
+                              }
+                            }}
+                            className="rounded-lg border border-rose-200 px-3 py-1.5 text-[11px] font-bold text-rose-700"
+                          >
+                            Reject
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-2xl border border-[#eee8f3] bg-white p-6">
+              <h3 className="font-display text-lg font-bold">
+                Configurable Shipping Rates ({shippingRates.length})
+              </h3>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  try {
+                    await apiFetch("/api/admin/shipping-rates", {
+                      method: "POST",
+                      body: {
+                        city: rateForm.city,
+                        min_weight_grams: Number(rateForm.min_weight_grams),
+                        max_weight_grams: Number(rateForm.max_weight_grams),
+                        base_fee: Number(rateForm.base_fee),
+                        free_above_amount:
+                          rateForm.free_above_amount === ""
+                            ? null
+                            : Number(rateForm.free_above_amount),
+                        estimated_days: rateForm.estimated_days,
+                      },
+                    });
+                    notify("Shipping rate added.", "success");
+                    setRateForm({ ...rateForm, city: "" });
+                    loadAll();
+                  } catch (err) {
+                    notify(err.message, "error");
+                  }
+                }}
+                className="mt-4 grid grid-cols-2 gap-2.5 rounded-xl bg-[#fbf9fd] p-3.5 text-xs"
+              >
+                <input
+                  required
+                  value={rateForm.city}
+                  onChange={(e) => setRateForm({ ...rateForm, city: e.target.value })}
+                  placeholder="City (or * for default)"
+                  className="rounded-lg border border-[#e8e1ee] bg-white px-3 py-2 outline-none focus:border-vibe"
+                />
+                <input
+                  required
+                  type="number"
+                  min={0}
+                  value={rateForm.base_fee}
+                  onChange={(e) => setRateForm({ ...rateForm, base_fee: e.target.value })}
+                  placeholder="Fee (PKR)"
+                  className="rounded-lg border border-[#e8e1ee] bg-white px-3 py-2 outline-none focus:border-vibe"
+                />
+                <input
+                  type="number"
+                  min={0}
+                  value={rateForm.min_weight_grams}
+                  onChange={(e) => setRateForm({ ...rateForm, min_weight_grams: e.target.value })}
+                  placeholder="Min weight (g)"
+                  className="rounded-lg border border-[#e8e1ee] bg-white px-3 py-2 outline-none focus:border-vibe"
+                />
+                <input
+                  type="number"
+                  min={0}
+                  value={rateForm.max_weight_grams}
+                  onChange={(e) => setRateForm({ ...rateForm, max_weight_grams: e.target.value })}
+                  placeholder="Max weight (g)"
+                  className="rounded-lg border border-[#e8e1ee] bg-white px-3 py-2 outline-none focus:border-vibe"
+                />
+                <input
+                  type="number"
+                  min={0}
+                  value={rateForm.free_above_amount}
+                  onChange={(e) => setRateForm({ ...rateForm, free_above_amount: e.target.value })}
+                  placeholder="Free above PKR (optional)"
+                  className="rounded-lg border border-[#e8e1ee] bg-white px-3 py-2 outline-none focus:border-vibe"
+                />
+                <input
+                  value={rateForm.estimated_days}
+                  onChange={(e) => setRateForm({ ...rateForm, estimated_days: e.target.value })}
+                  placeholder="Est. delivery days"
+                  className="rounded-lg border border-[#e8e1ee] bg-white px-3 py-2 outline-none focus:border-vibe"
+                />
+                <button className="col-span-2 rounded-lg bg-vibe py-2 text-xs font-extrabold text-white">
+                  ADD SHIPPING RATE
+                </button>
+              </form>
+
+              <div className="mt-4 space-y-2 text-xs">
+                {shippingRates.map((sr) => (
+                  <div
+                    key={sr.id}
+                    className="flex items-center justify-between rounded-xl border border-[#eee8f3] px-3.5 py-2.5"
+                  >
+                    <div>
+                      <b>{sr.city === "*" ? "All Other Cities (*)" : sr.city}</b> ·{" "}
+                      {money(sr.base_fee)}
+                      <span className="ml-2 text-[11px] text-[#777]">
+                        ({sr.min_weight_grams}g–{sr.max_weight_grams}g
+                        {sr.free_above_amount != null
+                          ? `, free ≥ ${money(sr.free_above_amount)}`
+                          : ""}
+                        )
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await apiFetch(`/api/admin/shipping-rates/${sr.id}`, {
+                            method: "DELETE",
+                          });
+                          notify("Shipping rate deleted.", "info");
+                          loadAll();
+                        } catch (err) {
+                          notify(err.message, "error");
+                        }
+                      }}
+                      className="text-[11px] font-bold text-rose-600 hover:underline"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* ================= AUDIT LOGS & ADMIN 2FA SECURITY TAB ================= */}
         {tab === "audit" && (
           <div className="grid gap-6 lg:grid-cols-[380px_1fr]">
@@ -1813,6 +2174,107 @@ export function AdminDashboard() {
                   />
                 </label>
               </div>
+
+              {editingProduct.id && (
+                <div className="space-y-3 rounded-2xl border border-[#eee8f3] p-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="text-xs font-bold">Product gallery</p>
+                    <label className="cursor-pointer rounded-lg border border-[#e8e1ee] px-3 py-2 text-[11px] font-bold">
+                      {uploadingImages ? "UPLOADING..." : "UPLOAD IMAGES"}
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp,image/gif"
+                        multiple
+                        disabled={uploadingImages}
+                        className="hidden"
+                        onChange={(e) => handleUploadImages(e.target.files)}
+                      />
+                    </label>
+                  </div>
+                  {editingProduct.images?.length ? (
+                    <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
+                      {editingProduct.images.map((image) => (
+                        <div key={image.id} className="relative rounded-lg border border-[#eee8f3] p-1">
+                          <img src={image.url} alt="" className="h-16 w-full object-contain" />
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteImage(image.id)}
+                            className="absolute right-1 top-1 rounded-full bg-white p-1 text-red-600 shadow"
+                            aria-label="Delete image"
+                          >
+                            <X size={12} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-[#777]">No uploaded images yet.</p>
+                  )}
+                </div>
+              )}
+
+              {editingProduct.id && (
+                <div className="space-y-3 rounded-2xl border border-[#eee8f3] p-4">
+                  <p className="text-xs font-bold">Variants</p>
+                  {editingProduct.variants?.length ? (
+                    <div className="space-y-2">
+                      {editingProduct.variants.map((variant) => (
+                        <div key={variant.id} className="flex items-center justify-between gap-2 rounded-lg bg-[#fbf9fd] px-3 py-2 text-[11px]">
+                          <span className="min-w-0 truncate">
+                            <b>{variant.sku}</b>
+                            {variant.size ? ` · ${variant.size}` : ""}
+                            {variant.color ? ` · ${variant.color}` : ""}
+                            {" "}· {money(variant.price)} · {variant.stock} in stock
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteVariant(variant.id)}
+                            className="shrink-0 text-red-600"
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-[#777]">No variants yet.</p>
+                  )}
+                  <div className="grid gap-2 sm:grid-cols-5">
+                    {[
+                      ["sku", "SKU"],
+                      ["size", "Size"],
+                      ["color", "Color"],
+                      ["price", "Price"],
+                      ["stock", "Stock"],
+                    ].map(([key, label]) => (
+                      <input
+                        key={key}
+                        type={key === "price" || key === "stock" ? "number" : "text"}
+                        min={key === "price" ? 1 : key === "stock" ? 0 : undefined}
+                        value={variantDraft[key]}
+                        onChange={(e) =>
+                          setVariantDraft((prev) => ({
+                            ...prev,
+                            [key]:
+                              key === "price" || key === "stock"
+                                ? Number(e.target.value)
+                                : e.target.value,
+                          }))
+                        }
+                        placeholder={label}
+                        className="rounded-lg border border-[#e8e1ee] px-2 py-2 text-[11px]"
+                      />
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCreateVariant}
+                    className="rounded-lg bg-vibe px-3 py-2 text-[11px] font-extrabold text-white"
+                  >
+                    ADD VARIANT
+                  </button>
+                </div>
+              )}
 
               <div>
                 <p className="text-xs font-bold">Card backdrop tone</p>

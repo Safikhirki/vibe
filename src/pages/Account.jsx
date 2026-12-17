@@ -67,6 +67,10 @@ export function AccountPage() {
 
   const [orders, setOrders] = useState([]);
   const [loadingOrders, setLoadingOrders] = useState(false);
+  const [requestOrder, setRequestOrder] = useState(null);
+  const [requestType, setRequestType] = useState("refund");
+  const [requestReason, setRequestReason] = useState("");
+  const [requestLoading, setRequestLoading] = useState(false);
 
   const [profileForm, setProfileForm] = useState({
     name: "",
@@ -81,6 +85,59 @@ export function AccountPage() {
       .then((d) => setOrders(d.orders || []))
       .catch(() => setOrders([]))
       .finally(() => setLoadingOrders(false));
+  };
+
+  const handleCancelOrder = async (order) => {
+    if (!window.confirm(`Cancel order ${order.order_number}?`)) return;
+    try {
+      await apiFetch(`/api/orders/${encodeURIComponent(order.order_number)}/cancel`, {
+        method: "POST",
+        body: { reason: "Cancelled by customer from My Orders" },
+      });
+      notify(`Order ${order.order_number} cancelled.`, "success");
+      fetchMyOrders();
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
+
+  const handlePayOnline = async (order) => {
+    try {
+      const data = await apiFetch("/api/payments/session", {
+        method: "POST",
+        body: { order_number: order.order_number },
+      });
+      if (data.payment_session?.checkoutUrl) {
+        window.location.href = data.payment_session.checkoutUrl;
+      } else if (data.already_paid) {
+        notify("Order is already paid.", "info");
+        fetchMyOrders();
+      }
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
+
+  const handleOrderRequestSubmit = async (e) => {
+    e.preventDefault();
+    if (!requestOrder) return;
+    setRequestLoading(true);
+    try {
+      await apiFetch(
+        `/api/orders/${encodeURIComponent(requestOrder.order_number)}/requests`,
+        {
+          method: "POST",
+          body: { request_type: requestType, reason: requestReason.trim() },
+        }
+      );
+      notify(`${requestType.toUpperCase()} request submitted for ${requestOrder.order_number}.`, "success");
+      setRequestOrder(null);
+      setRequestReason("");
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setRequestLoading(false);
+    }
   };
 
   useEffect(() => {
@@ -769,8 +826,49 @@ export function AccountPage() {
                       </p>
                     </div>
 
-                    <div className="flex items-center gap-3">
-                      <b className="text-base">{money(o.total)}</b>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <b className="mr-1 text-base">{money(o.total)}</b>
+                      {["safepay", "jazzcash", "easypaisa"].includes(o.payment_method) &&
+                        o.payment_status === "pending" &&
+                        o.status !== "cancelled" && (
+                          <button
+                            type="button"
+                            onClick={() => handlePayOnline(o)}
+                            className="rounded-lg bg-ink px-3 py-2 text-[11px] font-extrabold text-lime transition hover:bg-vibe hover:text-white"
+                          >
+                            PAY NOW
+                          </button>
+                        )}
+                      {["pending", "confirmed"].includes(o.status) && (
+                        <button
+                          type="button"
+                          onClick={() => handleCancelOrder(o)}
+                          className="rounded-lg border border-rose-200 px-3 py-2 text-[11px] font-extrabold text-rose-700 transition hover:bg-rose-50"
+                        >
+                          CANCEL
+                        </button>
+                      )}
+                      {["processing", "shipped", "delivered"].includes(o.status) &&
+                        o.payment_status !== "refunded" && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRequestOrder(o);
+                              setRequestType(o.status === "delivered" ? "refund" : "cancel");
+                              setRequestReason("");
+                            }}
+                            className="rounded-lg border border-[#e8e1ee] px-3 py-2 text-[11px] font-extrabold text-[#68636e] transition hover:border-vibe hover:text-vibe"
+                          >
+                            REQUEST {o.status === "delivered" ? "REFUND" : "CANCEL"}
+                          </button>
+                        )}
+                      <Link
+                        to={`/invoice/${o.order_number}`}
+                        state={{ contact: o.email || user.email }}
+                        className="rounded-lg border border-[#e8e1ee] px-3 py-2 text-[11px] font-extrabold transition hover:border-vibe hover:text-vibe"
+                      >
+                        INVOICE
+                      </Link>
                       <Link
                         to={`/track/${o.order_number}`}
                         state={{ contact: o.email || user.email }}
@@ -780,6 +878,36 @@ export function AccountPage() {
                       </Link>
                     </div>
                   </div>
+
+                  {(o.courier_name || o.tracking_number || o.payment_status === "refunded") && (
+                    <div className="mt-3 flex flex-wrap gap-3 rounded-xl bg-[#fbf9fd] px-3.5 py-2.5 text-[11px] text-[#5c5663]">
+                      {o.courier_name && (
+                        <span>
+                          Courier: <b className="text-ink">{o.courier_name}</b>
+                        </span>
+                      )}
+                      {o.tracking_number && (
+                        <span>
+                          Tracking #: <b className="text-vibe">{o.tracking_number}</b>
+                        </span>
+                      )}
+                      {o.tracking_url && (
+                        <a
+                          href={o.tracking_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="font-bold text-vibe underline"
+                        >
+                          Courier Link
+                        </a>
+                      )}
+                      {o.payment_status === "refunded" && (
+                        <span className="font-bold text-emerald-700">
+                          Refunded {money(o.refund_amount || o.total)}
+                        </span>
+                      )}
+                    </div>
+                  )}
 
                   <div className="mt-4 space-y-2 text-xs">
                     {o.items.map((it) => (
@@ -793,6 +921,48 @@ export function AccountPage() {
                   </div>
                 </div>
               ))}
+            </div>
+          )}
+
+          {requestOrder && (
+            <div className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4">
+              <form
+                onSubmit={handleOrderRequestSubmit}
+                className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl"
+              >
+                <h3 className="font-display text-lg font-bold">
+                  Request {requestType === "refund" ? "Refund" : "Cancellation"} ·{" "}
+                  {requestOrder.order_number}
+                </h3>
+                <p className="mt-1 text-xs text-[#68636e]">
+                  Tell our team why you are requesting a {requestType}. We'll review it promptly.
+                </p>
+                <textarea
+                  required
+                  minLength={5}
+                  maxLength={500}
+                  rows={3}
+                  value={requestReason}
+                  onChange={(e) => setRequestReason(e.target.value)}
+                  placeholder="Describe the reason (e.g. wrong size, damaged item, changed mind)..."
+                  className="mt-4 w-full rounded-xl border border-[#e8e1ee] p-3 text-xs outline-none focus:border-vibe"
+                />
+                <div className="mt-4 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setRequestOrder(null)}
+                    className="rounded-lg border border-[#e8e1ee] px-4 py-2 text-xs font-bold"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    disabled={requestLoading}
+                    className="rounded-lg bg-vibe px-4 py-2 text-xs font-extrabold text-white disabled:opacity-50"
+                  >
+                    {requestLoading ? "SUBMITTING..." : "SUBMIT REQUEST"}
+                  </button>
+                </div>
+              </form>
             </div>
           )}
         </section>
@@ -962,6 +1132,31 @@ export function TrackOrderPage() {
                 <p className="mt-2 text-[#5c5663]">
                   City: <b className="text-ink">{order.city}</b>
                   <br />
+                  {order.courier_name && (
+                    <>
+                      Courier: <b className="text-ink">{order.courier_name}</b>
+                      <br />
+                    </>
+                  )}
+                  {order.tracking_number && (
+                    <>
+                      Tracking #: <b className="text-vibe">{order.tracking_number}</b>
+                      <br />
+                    </>
+                  )}
+                  {order.tracking_url && (
+                    <>
+                      <a
+                        href={order.tracking_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="font-bold text-vibe underline"
+                      >
+                        Track on Courier Website
+                      </a>
+                      <br />
+                    </>
+                  )}
                   Full street address & contact details are hidden for your privacy.
                 </p>
               </div>

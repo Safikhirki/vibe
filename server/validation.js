@@ -253,6 +253,7 @@ const orderItemSchema = z
   .object({
     id: z.number().int().positive("Invalid product ID.").optional(),
     product_id: z.number().int().positive("Invalid product ID.").optional(),
+    variant_id: z.number().int().positive("Invalid variant ID.").nullable().optional(),
     qty: z
       .number()
       .int("Quantity must be an integer.")
@@ -328,11 +329,17 @@ export const createOrderBodySchema = z
       .optional()
       .default(""),
     payment_method: z
-      .enum(["cod", "bank", "jazzcash", "easypaisa"], {
+      .enum(["cod", "bank", "jazzcash", "easypaisa", "safepay"], {
         message: "Unsupported payment method.",
       })
       .optional()
       .default("cod"),
+    cod_verification_token: z
+      .string()
+      .trim()
+      .max(128, "Invalid COD verification token.")
+      .optional()
+      .default(""),
     payment_reference: z
       .string()
       .trim()
@@ -396,9 +403,17 @@ const imageUrlSchema = z
   .trim()
   .max(500, "Image URL cannot exceed 500 characters.")
   .refine(
-    (v) => !v || /^https?:\/\/\S+$/i.test(v),
-    "Image URL must be a valid http:// or https:// URL."
+    (v) => !v || /^https?:\/\/\S+$/i.test(v) || /^\/uploads\/[A-Za-z0-9._-]+$/.test(v),
+    "Image URL must be a valid http(s) URL or uploaded image path."
   );
+
+const productImageInputSchema = z
+  .object({
+    url: imageUrlSchema.refine((v) => Boolean(v), "Image URL is required."),
+    storage_key: z.string().trim().max(255).optional().default(""),
+    alt_text: z.string().trim().max(160).optional().default(""),
+  })
+  .strict();
 
 export const createProductBodySchema = z
   .object({
@@ -455,6 +470,8 @@ export const createProductBodySchema = z
       .optional()
       .default("✨"),
     image_url: imageUrlSchema.optional().default(""),
+    images: z.array(productImageInputSchema).max(10).optional(),
+    weight_grams: z.number().int().min(0).max(500_000).optional().default(500),
     tag: z
       .string()
       .trim()
@@ -525,6 +542,8 @@ export const updateProductBodySchema = z
       .max(16, "Emoji cannot exceed 16 characters.")
       .optional(),
     image_url: imageUrlSchema.optional(),
+    images: z.array(productImageInputSchema).max(10).optional(),
+    weight_grams: z.number().int().min(0).max(500_000).optional(),
     tag: z
       .string()
       .trim()
@@ -593,11 +612,22 @@ export const updateOrderBodySchema = z
     payment_status: z
       .enum(["pending", "paid", "failed", "refunded"])
       .optional(),
+    courier_name: z.string().trim().max(80).optional(),
+    tracking_number: z.string().trim().max(120).optional(),
+    tracking_url: z.string().trim().max(500).optional(),
   })
   .strict()
-  .refine((b) => b.status !== undefined || b.payment_status !== undefined, {
-    message: "Provide status or payment_status to update.",
-  });
+  .refine(
+    (b) =>
+      b.status !== undefined ||
+      b.payment_status !== undefined ||
+      b.courier_name !== undefined ||
+      b.tracking_number !== undefined ||
+      b.tracking_url !== undefined,
+    {
+      message: "Provide status, payment_status, or courier details to update.",
+    }
+  );
 
 export const createPromoBodySchema = z
   .object({
@@ -772,9 +802,167 @@ export const adminAuditLogsQuerySchema = z
   .object({
     limit: z.coerce.number().int().min(1).max(100).optional().default(50),
     entity_type: z
-      .enum(["all", "product", "order", "promo", "account", ""])
+      .enum(["all", "product", "order", "promo", "account", "shipping", ""])
       .optional(),
     action: z.string().trim().max(64).optional(),
+  })
+  .strict();
+
+export const codRequestOtpSchema = z
+  .object({
+    phone: z
+      .string({ message: "Phone number is required." })
+      .trim()
+      .min(7, "Please enter a valid Pakistani phone number.")
+      .max(25, "Phone number is too long."),
+  })
+  .strict();
+
+export const codVerifyOtpSchema = z
+  .object({
+    phone: z
+      .string({ message: "Phone number is required." })
+      .trim()
+      .min(7, "Please enter a valid phone number.")
+      .max(25, "Phone number is too long."),
+    otp: z
+      .string({ message: "Verification code is required." })
+      .trim()
+      .regex(/^\d{6}$/, "Enter the 6-digit verification code."),
+  })
+  .strict();
+
+export const paymentSessionBodySchema = z
+  .object({
+    order_number: z
+      .string({ message: "Order number is required." })
+      .trim()
+      .min(3)
+      .max(40)
+      .transform((s) => s.toUpperCase()),
+    email: z.string().trim().toLowerCase().email().optional(),
+    phone: z.string().trim().max(25).optional(),
+  })
+  .strict();
+
+export const cancelOrderBodySchema = z
+  .object({
+    reason: z.string().trim().max(500).optional().default("Cancelled by customer"),
+    email: z.string().trim().toLowerCase().email().optional(),
+    phone: z.string().trim().max(25).optional(),
+  })
+  .strict();
+
+export const orderRequestBodySchema = z
+  .object({
+    request_type: z.enum(["cancel", "refund"], {
+      message: "Request type must be 'cancel' or 'refund'.",
+    }),
+    reason: z
+      .string({ message: "Please provide a reason." })
+      .trim()
+      .min(5, "Please explain your reason (at least 5 characters).")
+      .max(500, "Reason cannot exceed 500 characters."),
+    email: z.string().trim().toLowerCase().email().optional(),
+    phone: z.string().trim().max(25).optional(),
+  })
+  .strict();
+
+export const adminOrderRequestUpdateSchema = z
+  .object({
+    status: z.enum(["approved", "rejected", "processed"], {
+      message: "Status must be approved, rejected, or processed.",
+    }),
+    admin_note: z.string().trim().max(500).optional().default(""),
+    refund_amount: z.number().int().min(0).max(50_000_000).optional(),
+    restore_stock: z.boolean().optional().default(true),
+  })
+  .strict();
+
+export const shippingQuoteQuerySchema = z
+  .object({
+    city: z.string().trim().max(80).optional().default(""),
+    weightGrams: z.coerce.number().int().min(0).max(500_000).optional().default(0),
+    subtotal: z.coerce.number().int().min(0).max(100_000_000).optional().default(0),
+  })
+  .strict();
+
+export const invoiceQuerySchema = z
+  .object({
+    email: z.string().trim().toLowerCase().max(254).email().optional(),
+    phone: z.string().trim().max(25).optional(),
+  })
+  .strict();
+
+export const productVariantCreateSchema = z
+  .object({
+    sku: z
+      .string()
+      .trim()
+      .min(1, "Variant SKU is required.")
+      .max(40)
+      .regex(/^[A-Za-z0-9_-]+$/, "Invalid SKU format.")
+      .transform((s) => s.toUpperCase()),
+    size: z.string().trim().max(40).optional().default(""),
+    color: z.string().trim().max(40).optional().default(""),
+    price: z.number().int().min(1).max(10_000_000),
+    stock: z.number().int().min(0).max(100_000).optional().default(0),
+    active: booleanOrBitSchema.optional().default(true),
+  })
+  .strict()
+  .refine((b) => Boolean(b.size || b.color), {
+    message: "Provide at least a size or color for the variant.",
+  });
+
+export const productVariantUpdateSchema = z
+  .object({
+    sku: z
+      .string()
+      .trim()
+      .min(1)
+      .max(40)
+      .regex(/^[A-Za-z0-9_-]+$/)
+      .transform((s) => s.toUpperCase())
+      .optional(),
+    size: z.string().trim().max(40).optional(),
+    color: z.string().trim().max(40).optional(),
+    price: z.number().int().min(1).max(10_000_000).optional(),
+    stock: z.number().int().min(0).max(100_000).optional(),
+    active: booleanOrBitSchema.optional(),
+  })
+  .strict();
+
+export const backInStockBodySchema = z
+  .object({
+    email: z.string().trim().toLowerCase().max(254).email("Please enter a valid email."),
+    variant_id: z.number().int().positive().nullable().optional(),
+  })
+  .strict();
+
+export const adminShippingRateCreateSchema = z
+  .object({
+    city: z.string().trim().min(1).max(80),
+    min_weight_grams: z.number().int().min(0).max(500_000).optional().default(0),
+    max_weight_grams: z.number().int().min(0).max(500_000).optional().default(100_000),
+    base_fee: z.number().int().min(0).max(100_000),
+    free_above_amount: z.number().int().min(0).max(10_000_000).nullable().optional(),
+    estimated_days: z.string().trim().min(1).max(80).optional().default("2-4 business days"),
+    active: z.boolean().optional().default(true),
+  })
+  .strict()
+  .refine((b) => b.max_weight_grams >= b.min_weight_grams, {
+    message: "max_weight_grams must be >= min_weight_grams.",
+  });
+
+export const adminShippingRateUpdateSchema = z
+  .object({
+    city: z.string().trim().min(1).max(80).optional(),
+    min_weight_grams: z.number().int().min(0).max(500_000).optional(),
+    max_weight_grams: z.number().int().min(0).max(500_000).optional(),
+    base_fee: z.number().int().min(0).max(100_000).optional(),
+    free_above_amount: z.number().int().min(0).max(10_000_000).nullable().optional(),
+    estimated_days: z.string().trim().min(1).max(80).optional(),
+    active: z.boolean().optional(),
   })
   .strict();
 
