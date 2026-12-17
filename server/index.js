@@ -62,7 +62,6 @@ import {
   sendPasswordResetEmail,
   sendOrderConfirmationEmail,
   sendOrderStatusEmail,
-  sendBackInStockEmail,
   queueEmailNonBlocking,
 } from "./mailer.js";
 import {
@@ -1612,7 +1611,7 @@ app.post(
     const variantProductIds = variantEntries.map((e) => e.product_id);
     const variantQuantities = variantEntries.map((e) => e.qty);
 
-    let verifiedUser = null;
+    let verifiedUser;
     try {
       verifiedUser = await resolveAuthenticatedUser(req);
     } catch (err) {
@@ -2129,10 +2128,11 @@ app.post(
         client.release();
         return res.status(429).json({ error: "Too many failed attempts for this phone. Please try again later." });
       }
-      if (control.last_request_at && now.getTime() - new Date(control.last_request_at).getTime() < 60_000) {
+      const cooldownMs = Number(process.env.COD_OTP_COOLDOWN_SECONDS || 60) * 1000;
+      if (control.last_request_at && now.getTime() - new Date(control.last_request_at).getTime() < cooldownMs) {
         await client.query("ROLLBACK");
         client.release();
-        return res.status(429).json({ error: "Please wait at least 60 seconds before requesting another code." });
+        return res.status(429).json({ error: "Please wait before requesting another code." });
       }
       const requestWindowStart =
         now.getTime() - new Date(control.request_window_started_at).getTime() > 15 * 60_000
@@ -2142,7 +2142,8 @@ app.post(
         requestWindowStart.getTime() === new Date(control.request_window_started_at).getTime()
           ? Number(control.request_count)
           : 0;
-      if (requestCount >= 3) {
+      const requestLimit = Number(process.env.COD_OTP_REQUEST_LIMIT || 3);
+      if (requestCount >= requestLimit) {
         await client.query("ROLLBACK");
         client.release();
         return res.status(429).json({ error: "Too many OTP requests for this phone. Please try again later." });
@@ -2258,7 +2259,11 @@ app.post(
         );
         const control = controlRes.rows[0];
         const now = new Date();
-        const nextState = nextFailedAttemptState(control, now);
+        const nextState = nextFailedAttemptState(
+          control,
+          now,
+          Number(process.env.COD_OTP_FAILED_LIMIT || 5)
+        );
         await pool.query(
           `INSERT INTO cod_phone_controls (
              phone_normalized, failed_window_started_at, failed_attempts, locked_until, updated_at

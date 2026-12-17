@@ -33,3 +33,11 @@ Repository-wide audit progress for numbered items. Items 1-6 and final self-audi
 - Cancelled paid webhooks are recorded for admin review and not marked paid.
 - Safepay, JazzCash and Easypaisa kept disabled because no confirmed official implementation/signature scheme in repository context; this is an explicit decision, not a live integration claim.
 - Tests: payments.test.js 3 passed.
+
+## Item 5 - Tests and CI
+- Status: partly done / local API run blocked.
+- npm test now includes pricing, stock, COD OTP, payments, migrations and API test files.
+- Real ESLint added and npm run lint passed.
+- CI has PostgreSQL 16 service, migrations, tests, lint, audit and build steps.
+- API test harness and cases for weak/extra fields, lockout, HttpOnly cookies, tracking privacy, cross-customer access, admin authorization, removed admin, COD OTP, oversell, idem and promo limit were added.
+- API tests were not runnable in this local role: current PostgreSQL role lacks CREATEDB and throwaway vibe_pk_api_test database does not exist (permission denied 42501). This is explicitly not run/passed. CI postgres superuser should allow.

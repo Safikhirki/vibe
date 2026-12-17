@@ -7,6 +7,20 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: vibe_pk
+          POSTGRES_USER: vibe
+          POSTGRES_PASSWORD: vibe_ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U vibe -d vibe_pk"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -14,8 +28,21 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm run db:migrate
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: 5432
+          PGDATABASE: vibe_pk
+          PGUSER: vibe
+          PGPASSWORD: vibe_ci_password
       - run: npm run lint
       - run: npm test
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: 5432
+          PGDATABASE: vibe_pk
+          PGUSER: vibe
+          PGPASSWORD: vibe_ci_password
       - run: npm audit --omit=dev
       - run: npm run build
 

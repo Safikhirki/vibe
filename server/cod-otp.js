@@ -8,7 +8,7 @@ export function generateCodVerificationToken() {
   return crypto.randomBytes(32).toString("base64url");
 }
 
-export function nextFailedAttemptState(control, now = new Date()) {
+export function nextFailedAttemptState(control, now = new Date(), failedLimit = 5) {
   const hourMs = 60 * 60_000;
   const reset =
     !control ||
@@ -18,6 +18,6 @@ export function nextFailedAttemptState(control, now = new Date()) {
     reset,
     failedAttempts,
     failedWindowStartedAt: reset ? now : new Date(control.failed_window_started_at),
-    lockedUntil: failedAttempts >= 5 ? new Date(now.getTime() + 15 * 60_000) : null,
+    lockedUntil: failedAttempts >= failedLimit ? new Date(now.getTime() + 15 * 60_000) : null,
   };
 }
