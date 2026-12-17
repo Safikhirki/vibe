@@ -8,6 +8,7 @@ const ROOT = new URL("../", import.meta.url).pathname;
 const ENV_PATH = `${ROOT}.env`;
 if (fs.existsSync(ENV_PATH) && typeof process.loadEnvFile === "function") process.loadEnvFile(ENV_PATH);
 const TEST_DB = process.env.API_TEST_DATABASE || "vibe_pk_api_test";
+const MAIN_DB = process.env.PGDATABASE || "vibe_pk";
 const PORT = 3311;
 const BASE = `http://127.0.0.1:${PORT}`;
 const base = {
@@ -19,7 +20,17 @@ const base = {
 let server;
 let apiUnavailable = null;
 
+function assertSafeTestDatabase() {
+  if (!TEST_DB.endsWith("_test")) {
+    throw new Error(`API_TEST_DATABASE must end with _test; refusing unsafe database "${TEST_DB}".`);
+  }
+  if (TEST_DB === MAIN_DB) {
+    throw new Error(`API_TEST_DATABASE must differ from PGDATABASE; refusing "${TEST_DB}".`);
+  }
+}
+
 async function ensureDb() {
+  assertSafeTestDatabase();
   const admin = new pg.Client({ ...base, database: process.env.PGDATABASE || "postgres" });
   await admin.connect();
   const { rows } = await admin.query("SELECT 1 FROM pg_database WHERE datname = $1", [TEST_DB]);
@@ -34,6 +45,7 @@ async function ensureDb() {
 }
 
 async function resetAndMigrate() {
+  assertSafeTestDatabase();
   process.env.PGDATABASE = TEST_DB;
   process.env.PGUSER = base.user;
   process.env.PGPASSWORD = base.password;
@@ -60,6 +72,7 @@ async function waitForHealth() {
 
 before(async () => {
   try {
+    assertSafeTestDatabase();
     await ensureDb();
     await resetAndMigrate();
     server = spawn(process.execPath, ["server/index.js"], {
@@ -77,6 +90,11 @@ before(async () => {
       CORS_ORIGINS: `http://127.0.0.1:${PORT}`,
       COOKIE_SECURE: "false",
       ENABLE_ONLINE_PAYMENTS: "false",
+      ENABLE_BANK_TRANSFER: "false",
+      RATE_LIMIT_ORDER_MAX: "1000",
+      RATE_LIMIT_REGISTER_MAX: "1000",
+      RATE_LIMIT_LOGIN_MAX: "1000",
+      LOGIN_MAX_ATTEMPTS: "5",
     },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -176,6 +194,33 @@ function orderBody({ phone, token, productId, qty = 1, promo = "" }) {
   };
 }
 
+test("API throwaway database prerequisite", () => {
+  assert.equal(
+    apiUnavailable,
+    null,
+    apiUnavailable ? `API throwaway database unavailable: ${apiUnavailable.message}` : undefined
+  );
+});
+
+test("bank transfer is rejected unless enabled", async (t) => {
+  if (apiUnavailable) return t.skip(`API throwaway database unavailable: ${apiUnavailable.message}`);
+  const customer = await registerAndLogin("bank-disabled@example.test", "BankDisabled_2026!Strong");
+  const client = new pg.Client({ ...base, database: TEST_DB });
+  await client.connect();
+  const product = await client.query("SELECT id FROM products ORDER BY id LIMIT 1");
+  await client.end();
+  const body = orderBody({ phone: "03009990041", token: "unused", productId: product.rows[0].id });
+  body.payment_method = "bank";
+  const r = await request("/api/orders", {
+    method: "POST",
+    body,
+    session: customer.cookies,
+    csrf: customer.csrf,
+  });
+  assert.equal(r.res.status, 400);
+  assert.match(r.data.error, /Bank transfer payments are currently disabled/i);
+});
+
 test("weak password and extra register fields are rejected", async (t) => {
   if (apiUnavailable) return t.skip(`API throwaway database unavailable: ${apiUnavailable.message}`);
   const { csrf, cookies } = await getCsrf();
@@ -253,7 +298,13 @@ test("customer cannot read or cancel another customer's order", async (t) => {
 
 test("customer cannot call admin routes", async (t) => {
   if (apiUnavailable) return t.skip(`API throwaway database unavailable: ${apiUnavailable.message}`);
-  const customer = await registerAndLogin("not-admin@example.test", "NotAdmin_2026!Strong");
+  const registration = await registerAndLogin("not-admin@example.test", "NotAdmin_2026!Strong");
+  assert.equal(registration.result.res.status, 201);
+  const customer = await login("not-admin@example.test", "NotAdmin_2026!Strong");
+  assert.equal(customer.result.res.status, 200);
+  const me = await request("/api/auth/me", { session: customer.cookies });
+  assert.equal(me.res.status, 200);
+  assert.equal(me.data.user?.role, "customer");
   const r = await request("/api/admin/stats", { session: customer.cookies });
   assert.equal(r.res.status, 403);
 });
@@ -301,7 +352,7 @@ test("two parallel orders for the last unit never oversell", async (t) => {
     request("/api/orders", { method: "POST", body: orderBody({ phone: "03009990011", token: token1, productId: product.rows[0].id }), session: auth.cookies, csrf: auth.csrf }),
     request("/api/orders", { method: "POST", body: orderBody({ phone: "03009990012", token: token2, productId: product.rows[0].id }), session: auth.cookies, csrf: auth.csrf }),
   ]);
-  assert.deepEqual([a.res.status, b.res.status].sort(), [400, 201]);
+  assert.deepEqual([a.res.status, b.res.status].sort((x, y) => x - y), [201, 400]);
 });
 
 test("same Idempotency-Key creates one order", async (t) => {
@@ -345,5 +396,5 @@ test("promo usage limit cannot be exceeded in parallel", async (t) => {
     request("/api/orders", { method: "POST", body: orderBody({ phone: phone1, token: token1, productId: product.rows[0].id, promo: "APILIMIT" }), session: auth.cookies, csrf: auth.csrf }),
     request("/api/orders", { method: "POST", body: orderBody({ phone: phone2, token: token2, productId: product.rows[0].id, promo: "APILIMIT" }), session: auth.cookies, csrf: auth.csrf }),
   ]);
-  assert.deepEqual([a.res.status, b.res.status].sort(), [400, 201]);
+  assert.deepEqual([a.res.status, b.res.status].sort((x, y) => x - y), [201, 400]);
 });

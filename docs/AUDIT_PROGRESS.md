@@ -47,3 +47,11 @@ Repository-wide audit progress for numbered items. Items 1-6 and final self-audi
 - Added test database variables to .env.example.
 - ESLint pass found no remaining server unused-variable warnings after removal.
 - No TODO/FIXME/HACK markers found in server/src in this pass.
+
+## Group A - repair / COD-only bank gate
+- Status: implemented and API suite run.
+- api.test.js syntax corrected/kept async function getCsrf and throwaway DB safety guards added.
+- Tests refuse unsafe DROP unless API_TEST_DATABASE ends in _test and differs from main PGDATABASE.
+- Stray markdown link-text scan found no ](mailto: or ](http patterns.
+- Bank Transfer hidden unless VITE_ENABLE_BANK_TRANSFER=true and server rejects unless ENABLE_BANK_TRANSFER=true.
+- Evidence: npm test passed 27/27 in the local environment.

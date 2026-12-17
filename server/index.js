@@ -1565,6 +1565,11 @@ app.post(
     } = req.validated.body;
 
     const onlinePaymentMethods = new Set(["safepay", "jazzcash", "easypaisa"]);
+    if (String(payment_method).toLowerCase() === "bank") {
+      if (process.env.ENABLE_BANK_TRANSFER !== "true") {
+        return res.status(400).json({ error: "Bank transfer payments are currently disabled." });
+      }
+    }
     if (onlinePaymentMethods.has(String(payment_method).toLowerCase())) {
       if (
         process.env.ENABLE_ONLINE_PAYMENTS !== "true" ||

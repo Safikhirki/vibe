@@ -1443,7 +1443,9 @@ export function Checkout() {
                       ["easypaisa", "Easypaisa Mobile Wallet", "Pay online via Easypaisa gateway or enter TID below."],
                     ]
                   : []),
-                ["bank", "Bank Transfer (IBFT / Raast)", "Meezan Bank IBAN: PK36MEZN0002340108423000 · Title: VIBE.PK"],
+                ...(import.meta.env.VITE_ENABLE_BANK_TRANSFER === "true"
+                  ? [["bank", "Bank Transfer (IBFT / Raast)", "Meezan Bank IBAN: PK36MEZN0002340108423000 · Title: VIBE.PK"]]
+                  : []),
               ].map(([key, title, desc]) => (
                 <label
                   key={key}
