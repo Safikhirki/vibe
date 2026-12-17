@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   ArrowUpRight,
@@ -291,23 +291,69 @@ export function Home() {
 }
 
 export function Shop() {
-  const { products, loadingProducts } = useStore();
   const [params, setParams] = useSearchParams();
   const selected = params.get("category") || "All products";
   const [sort, setSort] = useState("featured");
   const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+  const [items, setItems] = useState([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [loadingProducts, setLoadingProducts] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const PAGE_SIZE = 12;
 
-  let list = products.filter(
-    (p) =>
-      (selected === "All products" || p.category === selected) &&
-      (p.name.toLowerCase().includes(query.toLowerCase()) ||
-        p.description.toLowerCase().includes(query.toLowerCase()) ||
-        p.tag.toLowerCase().includes(query.toLowerCase()))
-  );
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedQuery(query.trim()), 300);
+    return () => clearTimeout(t);
+  }, [query]);
 
-  if (sort === "low") list = [...list].sort((a, b) => a.price - b.price);
-  if (sort === "high") list = [...list].sort((a, b) => b.price - a.price);
-  if (sort === "rating") list = [...list].sort((a, b) => b.rating - a.rating);
+  const buildUrl = (pageNum) => {
+    const q = new URLSearchParams({ page: String(pageNum), limit: String(PAGE_SIZE), sort });
+    if (selected !== "All products") q.set("category", selected);
+    if (debouncedQuery) q.set("search", debouncedQuery);
+    return `/api/products?${q.toString()}`;
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoadingProducts(true);
+    setPage(1);
+    apiFetch(buildUrl(1))
+      .then((data) => {
+        if (cancelled) return;
+        setItems(data.products || []);
+        setTotal(data.total || 0);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setItems([]);
+          setTotal(0);
+        }
+      })
+      .finally(() => !cancelled && setLoadingProducts(false));
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected, sort, debouncedQuery]);
+
+  const loadMore = async () => {
+    const next = page + 1;
+    setLoadingMore(true);
+    try {
+      const data = await apiFetch(buildUrl(next));
+      setItems((prev) => [...prev, ...(data.products || [])]);
+      setTotal(data.total || 0);
+      setPage(next);
+    } catch {
+      /* keep current list */
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  const list = items;
 
   return (
     <>
@@ -342,6 +388,7 @@ export function Shop() {
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search products..."
               id="shop-search-input"
+              maxLength={120}
               className="min-w-[170px] flex-1 rounded-lg border border-[#e8e1ee] px-3 py-2 text-xs outline-none focus:border-vibe sm:w-52"
             />
             <select
@@ -357,7 +404,7 @@ export function Shop() {
           </div>
         </div>
 
-        <p className="mb-5 text-xs text-[#777]">{list.length} products</p>
+        <p className="mb-5 text-xs text-[#777]">{total} products</p>
 
         {loadingProducts ? (
           <div className="grid grid-cols-2 gap-3 sm:gap-5 lg:grid-cols-4">
@@ -366,11 +413,24 @@ export function Shop() {
             ))}
           </div>
         ) : list.length ? (
-          <div className="grid grid-cols-2 gap-3 sm:gap-5 lg:grid-cols-4">
-            {list.map((p) => (
-              <ProductCard key={p.id} p={p} />
-            ))}
-          </div>
+          <>
+            <div className="grid grid-cols-2 gap-3 sm:gap-5 lg:grid-cols-4">
+              {list.map((p) => (
+                <ProductCard key={p.id} p={p} />
+              ))}
+            </div>
+            {list.length < total && (
+              <div className="mt-10 text-center">
+                <button
+                  onClick={loadMore}
+                  disabled={loadingMore}
+                  className="rounded-full border border-vibe px-8 py-3 text-xs font-extrabold text-vibe transition hover:bg-vibe hover:text-white disabled:opacity-50"
+                >
+                  {loadingMore ? "LOADING..." : `LOAD MORE (${total - list.length} left)`}
+                </button>
+              </div>
+            )}
+          </>
         ) : (
           <Empty
             icon="🔎"
@@ -393,12 +453,8 @@ export function ProductDetail() {
   const [loading, setLoading] = useState(true);
   const [qty, setQty] = useState(1);
 
-  const [reviewForm, setReviewForm] = useState({
-    user_name: "",
-    city: "",
-    rating: 5,
-    comment: "",
-  });
+  const [reviewForm, setReviewForm] = useState({ rating: 5, comment: "" });
+  const [eligibility, setEligibility] = useState(null);
   const [submittingReview, setSubmittingReview] = useState(false);
 
   useEffect(() => {
@@ -414,14 +470,14 @@ export function ProductDetail() {
   }, [id]);
 
   useEffect(() => {
-    if (user) {
-      setReviewForm((prev) => ({
-        ...prev,
-        user_name: prev.user_name || user.name,
-        city: prev.city || user.city || "Karachi",
-      }));
+    if (!user) {
+      setEligibility(null);
+      return;
     }
-  }, [user]);
+    apiFetch(`/api/products/${id}/review-eligibility`)
+      .then(setEligibility)
+      .catch(() => setEligibility(null));
+  }, [id, user]);
 
   const p = detail || products.find((x) => x.id === Number(id));
 
@@ -457,9 +513,15 @@ export function ProductDetail() {
       });
       setDetail(data.product);
       setReviews(data.reviews || []);
-      setReviewForm((prev) => ({ ...prev, comment: "", rating: 5 }));
+      setReviewForm({ rating: 5, comment: "" });
+      setEligibility({ can_review: false, already_reviewed: true, purchased: true });
       refreshProducts();
-      notify("Thanks for sharing your review!", "success");
+      notify(
+        data.pending
+          ? "Thanks! Your review will appear after moderation."
+          : "Thanks for sharing your review!",
+        "success"
+      );
     } catch (err) {
       notify(err.message, "error");
     } finally {
@@ -629,69 +691,75 @@ export function ProductDetail() {
           )}
         </div>
 
-        <form
-          onSubmit={submitReview}
-          className="h-fit rounded-2xl border border-[#eee8f3] bg-[#fbf9fd] p-6"
-        >
-          <h3 className="font-display text-lg font-bold">Write a review</h3>
-          <p className="mt-1 text-xs text-[#777]">Got this item? Share your honest vibe.</p>
-
-          <div className="mt-4 grid gap-3 sm:grid-cols-2">
-            <label className="block text-xs font-bold">
-              Your name *
-              <input
-                required
-                value={reviewForm.user_name}
-                onChange={(e) => setReviewForm({ ...reviewForm, user_name: e.target.value })}
-                placeholder="e.g. Ayesha K."
-                className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] bg-white px-3 py-2.5 text-xs font-normal outline-none focus:border-vibe"
-              />
-            </label>
-            <label className="block text-xs font-bold">
-              City
-              <input
-                value={reviewForm.city}
-                onChange={(e) => setReviewForm({ ...reviewForm, city: e.target.value })}
-                placeholder="Karachi / Lahore / Islamabad"
-                className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] bg-white px-3 py-2.5 text-xs font-normal outline-none focus:border-vibe"
-              />
-            </label>
-          </div>
-
-          <label className="mt-3 block text-xs font-bold">
-            Rating
-            <select
-              value={reviewForm.rating}
-              onChange={(e) => setReviewForm({ ...reviewForm, rating: Number(e.target.value) })}
-              className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] bg-white px-3 py-2.5 text-xs font-normal outline-none focus:border-vibe"
+        {!user ? (
+          <div className="h-fit rounded-2xl border border-[#eee8f3] bg-[#fbf9fd] p-6">
+            <h3 className="font-display text-lg font-bold">Write a review</h3>
+            <p className="mt-2 text-xs text-[#777]">
+              Sign in to review products you have received.
+            </p>
+            <Link
+              to="/account"
+              className="mt-4 inline-block rounded-lg bg-ink px-5 py-3 text-xs font-extrabold text-white hover:bg-vibe"
             >
-              <option value={5}>★★★★★ (5/5 — Love it!)</option>
-              <option value={4}>★★★★☆ (4/5 — Great find)</option>
-              <option value={3}>★★★☆☆ (3/5 — Good)</option>
-              <option value={2}>★★☆☆☆ (2/5 — Fair)</option>
-              <option value={1}>★☆☆☆☆ (1/5 — Needs work)</option>
-            </select>
-          </label>
-
-          <label className="mt-3 block text-xs font-bold">
-            Your review *
-            <textarea
-              required
-              rows={3}
-              value={reviewForm.comment}
-              onChange={(e) => setReviewForm({ ...reviewForm, comment: e.target.value })}
-              placeholder="How does it look and work in your space?"
-              className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] bg-white px-3 py-2.5 text-xs font-normal outline-none focus:border-vibe"
-            />
-          </label>
-
-          <button
-            disabled={submittingReview}
-            className="mt-4 w-full rounded-lg bg-ink py-3 text-xs font-extrabold text-white transition hover:bg-vibe disabled:opacity-50"
+              SIGN IN
+            </Link>
+          </div>
+        ) : eligibility && !eligibility.can_review ? (
+          <div className="h-fit rounded-2xl border border-[#eee8f3] bg-[#fbf9fd] p-6">
+            <h3 className="font-display text-lg font-bold">Write a review</h3>
+            <p className="mt-2 text-xs text-[#777]">
+              {eligibility.already_reviewed
+                ? "You have already reviewed this product. Thank you!"
+                : "Only customers with a delivered order for this product can leave a review."}
+            </p>
+          </div>
+        ) : (
+          <form
+            onSubmit={submitReview}
+            className="h-fit rounded-2xl border border-[#eee8f3] bg-[#fbf9fd] p-6"
           >
-            {submittingReview ? "POSTING..." : "POST REVIEW"}
-          </button>
-        </form>
+            <h3 className="font-display text-lg font-bold">Write a review</h3>
+            <p className="mt-1 text-xs text-[#777]">
+              Verified buyers only — share your honest vibe.
+            </p>
+
+            <label className="mt-3 block text-xs font-bold">
+              Rating
+              <select
+                value={reviewForm.rating}
+                onChange={(e) => setReviewForm({ ...reviewForm, rating: Number(e.target.value) })}
+                className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] bg-white px-3 py-2.5 text-xs font-normal outline-none focus:border-vibe"
+              >
+                <option value={5}>★★★★★ (5/5 — Love it!)</option>
+                <option value={4}>★★★★☆ (4/5 — Great find)</option>
+                <option value={3}>★★★☆☆ (3/5 — Good)</option>
+                <option value={2}>★★☆☆☆ (2/5 — Fair)</option>
+                <option value={1}>★☆☆☆☆ (1/5 — Needs work)</option>
+              </select>
+            </label>
+
+            <label className="mt-3 block text-xs font-bold">
+              Your review * <span className="font-normal text-[#999]">({reviewForm.comment.length}/1000)</span>
+              <textarea
+                required
+                minLength={2}
+                maxLength={1000}
+                rows={3}
+                value={reviewForm.comment}
+                onChange={(e) => setReviewForm({ ...reviewForm, comment: e.target.value })}
+                placeholder="How does it look and work in your space?"
+                className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] bg-white px-3 py-2.5 text-xs font-normal outline-none focus:border-vibe"
+              />
+            </label>
+
+            <button
+              disabled={submittingReview}
+              className="mt-4 w-full rounded-lg bg-ink py-3 text-xs font-extrabold text-white transition hover:bg-vibe disabled:opacity-50"
+            >
+              {submittingReview ? "POSTING..." : "POST REVIEW"}
+            </button>
+          </form>
+        )}
       </section>
 
       <section className="py-16">
@@ -711,7 +779,31 @@ export function ProductDetail() {
 
 export function Wishlist() {
   const { wishlist, products } = useStore();
-  const list = products.filter((p) => wishlist.includes(p.id));
+  const [fetched, setFetched] = useState({});
+  const wishKey = wishlist.join(",");
+  useEffect(() => {
+    const missing = wishlist.filter(
+      (id) => !products.some((p) => p.id === id) && !fetched[id]
+    );
+    if (!missing.length) return;
+    Promise.all(
+      missing.slice(0, 48).map((id) =>
+        apiFetch(`/api/products/${id}`)
+          .then((d) => d.product)
+          .catch(() => null)
+      )
+    ).then((found) =>
+      setFetched((prev) => {
+        const next = { ...prev };
+        for (const f of found) if (f) next[f.id] = f;
+        return next;
+      })
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wishKey, products]);
+  const list = wishlist
+    .map((id) => products.find((p) => p.id === id) || fetched[id])
+    .filter(Boolean);
   return (
     <>
       <PageIntro
@@ -987,21 +1079,34 @@ export function Checkout() {
   }
   const total = Math.max(0, subtotal - discount) + delivery;
 
+  // One idempotency key per checkout attempt: double clicks / network retries re-use it,
+  // so the server returns the same order instead of creating a duplicate.
+  const idemRef = useRef({ sig: "", key: "" });
+  const submittingRef = useRef(false);
+
   const submit = async (e) => {
     e.preventDefault();
-    if (!cart.length) return;
+    if (!cart.length || submittingRef.current) return;
+    submittingRef.current = true;
     setSubmitting(true);
     try {
+      const orderBody = {
+        ...form,
+        payment_method: payment,
+        payment_reference: paymentRef,
+        promo_code: discount > 0 ? appliedPromo.code : "",
+        items: cart.map((x) => ({ id: x.id, qty: x.qty })),
+      };
+      const sig = JSON.stringify(orderBody);
+      if (idemRef.current.sig !== sig) {
+        idemRef.current = { sig, key: crypto.randomUUID().replace(/-/g, "") + Date.now().toString(36) };
+      }
       const data = await apiFetch("/api/orders", {
         method: "POST",
-        body: {
-          ...form,
-          payment_method: payment,
-          payment_reference: paymentRef,
-          promo_code: discount > 0 ? appliedPromo.code : "",
-          items: cart.map((x) => ({ id: x.id, qty: x.qty })),
-        },
+        headers: { "Idempotency-Key": idemRef.current.key },
+        body: orderBody,
       });
+      idemRef.current = { sig: "", key: "" };
       setPlacedOrder(data.order);
       clearCart();
       refreshProducts();
@@ -1009,6 +1114,7 @@ export function Checkout() {
     } catch (err) {
       notify(err.message, "error");
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -1058,6 +1164,7 @@ export function Checkout() {
           <div className="mt-7 flex flex-wrap justify-center gap-3">
             <Link
               to={`/track/${placedOrder.order_number}`}
+              state={{ contact: placedOrder.email }}
               className="inline-flex items-center gap-2 rounded-lg bg-vibe px-6 py-4 text-xs font-extrabold text-white transition hover:bg-indigo"
             >
               <PackageCheck size={16} /> TRACK ORDER LIVE

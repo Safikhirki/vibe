@@ -1,25 +1,47 @@
 import React, { useEffect, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import {
+  Link,
+  useLocation,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from "react-router-dom";
 import {
   LogOut,
   Package,
   LayoutDashboard,
   CheckCircle2,
-  Truck,
-  Clock,
   XCircle,
   Search,
-  KeyRound,
+  Mail,
+  ShieldCheck,
+  AlertCircle,
 } from "lucide-react";
 import { useStore } from "../context/StoreContext";
 import { apiFetch, money, PAYMENT_LABELS, STATUS_STYLES } from "../api";
 import { PageIntro } from "./Storefront";
 
 export function AccountPage() {
-  const { user, authLoading, login, register, updateProfile, logout, notify } = useStore();
+  const {
+    user,
+    setUser,
+    authLoading,
+    login,
+    completeTwoFactorLogin,
+    initTwoFactorBootstrap,
+    confirmTwoFactorBootstrap,
+    register,
+    updateProfile,
+    logout,
+    notify,
+  } = useStore();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
 
-  const [mode, setMode] = useState("login");
+  const verifyTokenParam = searchParams.get("verify_token") || "";
+  const resetTokenParam = searchParams.get("reset_token") || "";
+
+  const [mode, setMode] = useState("login"); // login | register | forgot | 2fa | 2fa-setup
   const [authForm, setAuthForm] = useState({
     name: "",
     email: "",
@@ -28,7 +50,20 @@ export function AccountPage() {
     city: "Karachi",
     address: "",
   });
+  const [forgotEmail, setForgotEmail] = useState("");
+  const [forgotSentMsg, setForgotSentMsg] = useState("");
+  const [resetPasswordInput, setResetPasswordInput] = useState("");
+
+  // 2FA challenge / mandatory setup state
+  const [challengeToken, setChallengeToken] = useState("");
+  const [setupToken, setSetupToken] = useState("");
+  const [setupQr, setSetupQr] = useState(null);
+  const [twoFactorCode, setTwoFactorCode] = useState("");
+  const [backupCodesModal, setBackupCodesModal] = useState(null);
+
   const [busy, setBusy] = useState(false);
+  const [verifyingBanner, setVerifyingBanner] = useState("");
+  const [resendingVerify, setResendingVerify] = useState(false);
 
   const [orders, setOrders] = useState([]);
   const [loadingOrders, setLoadingOrders] = useState(false);
@@ -40,6 +75,14 @@ export function AccountPage() {
     address: "",
   });
 
+  const fetchMyOrders = () => {
+    setLoadingOrders(true);
+    apiFetch("/api/orders/mine")
+      .then((d) => setOrders(d.orders || []))
+      .catch(() => setOrders([]))
+      .finally(() => setLoadingOrders(false));
+  };
+
   useEffect(() => {
     if (user) {
       setProfileForm({
@@ -48,24 +91,70 @@ export function AccountPage() {
         city: user.city || "",
         address: user.address || "",
       });
-      setLoadingOrders(true);
-      apiFetch("/api/orders/mine")
-        .then((d) => setOrders(d.orders || []))
-        .catch(() => setOrders([]))
-        .finally(() => setLoadingOrders(false));
+      fetchMyOrders();
     }
-  }, [user]);
+  }, [user?.id, user?.email_verified]);
+
+  // Automatically consume ?verify_token=... when opened from verification email
+  useEffect(() => {
+    if (!verifyTokenParam) return;
+    let active = true;
+    setVerifyingBanner("Verifying your email address...");
+    apiFetch("/api/auth/verify-email", {
+      method: "POST",
+      body: { token: verifyTokenParam },
+    })
+      .then((data) => {
+        if (!active) return;
+        if (data.user && user && user.id === data.user.id) {
+          setUser(data.user);
+        }
+        setVerifyingBanner(
+          data.message || "Your email address has been verified!"
+        );
+        notify("Email verified! Past orders are now linked.", "success");
+      })
+      .catch((err) => {
+        if (!active) return;
+        setVerifyingBanner("");
+        notify(err.message, "error");
+      })
+      .finally(() => {
+        if (!active) return;
+        const next = new URLSearchParams(searchParams);
+        next.delete("verify_token");
+        setSearchParams(next, { replace: true });
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [verifyTokenParam]);
 
   const handleAuthSubmit = async (e) => {
     e.preventDefault();
     setBusy(true);
     try {
       if (mode === "login") {
-        const loggedIn = await login(authForm.email, authForm.password);
-        if (loggedIn.role === "admin") {
+        const res = await login(authForm.email, authForm.password);
+        if (res.requires2fa) {
+          setChallengeToken(res.challengeToken);
+          setTwoFactorCode("");
+          setMode("2fa");
+          return;
+        }
+        if (res.requires2faSetup) {
+          setSetupToken(res.setupToken);
+          const initData = await initTwoFactorBootstrap(res.setupToken);
+          setSetupQr(initData);
+          setTwoFactorCode("");
+          setMode("2fa-setup");
+          return;
+        }
+        if (res.user?.role === "admin") {
           navigate("/admin");
         }
-      } else {
+      } else if (mode === "register") {
         await register(authForm);
       }
     } catch (err) {
@@ -75,15 +164,89 @@ export function AccountPage() {
     }
   };
 
-  const quickLogin = async (email, password) => {
+  const handleForgotSubmit = async (e) => {
+    e.preventDefault();
     setBusy(true);
+    setForgotSentMsg("");
     try {
-      const loggedIn = await login(email, password);
-      if (loggedIn.role === "admin") navigate("/admin");
+      const res = await apiFetch("/api/auth/forgot-password", {
+        method: "POST",
+        body: { email: forgotEmail },
+      });
+      setForgotSentMsg(res.message);
+      notify("Check your email for reset instructions.", "success");
     } catch (err) {
       notify(err.message, "error");
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleResetPasswordSubmit = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const res = await apiFetch("/api/auth/reset-password", {
+        method: "POST",
+        body: { token: resetTokenParam, password: resetPasswordInput },
+      });
+      notify(res.message || "Password updated!", "success");
+      setResetPasswordInput("");
+      const next = new URLSearchParams(searchParams);
+      next.delete("reset_token");
+      setSearchParams(next, { replace: true });
+      setMode("login");
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handle2faLoginVerify = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const res = await completeTwoFactorLogin(challengeToken, twoFactorCode);
+      if (res.user?.role === "admin") {
+        navigate("/admin");
+      }
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handle2faBootstrapConfirm = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const res = await confirmTwoFactorBootstrap(setupToken, twoFactorCode);
+      if (res.backupCodes?.length) {
+        setBackupCodesModal(res.backupCodes);
+      } else if (res.user?.role === "admin") {
+        navigate("/admin");
+      }
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    setResendingVerify(true);
+    try {
+      const res = await apiFetch("/api/auth/resend-verification", {
+        method: "POST",
+        body: {},
+      });
+      notify(res.message || "Verification link sent!", "success");
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setResendingVerify(false);
     }
   };
 
@@ -103,147 +266,353 @@ export function AccountPage() {
     return <div className="py-24 text-center text-sm text-[#777]">Loading account...</div>;
   }
 
+  // Backup codes modal right after mandatory 2FA setup
+  if (backupCodesModal) {
+    return (
+      <main className="mx-auto max-w-md px-5 py-14">
+        <div className="rounded-3xl border border-[#eee8f3] bg-white p-7 shadow-sm">
+          <p className="text-[10px] font-extrabold tracking-widest text-vibe">
+            SAVE YOUR RECOVERY CODES
+          </p>
+          <h1 className="mt-2 font-display text-2xl font-extrabold">
+            Two-Factor Backup Codes
+          </h1>
+          <p className="mt-2 text-xs leading-5 text-[#68636e]">
+            Store these one-time recovery codes in a safe password manager. Each code can be used once if you lose access to your authenticator app.
+          </p>
+          <div className="mt-4 grid grid-cols-2 gap-2 rounded-2xl bg-[#fbf9fd] p-4 font-mono text-xs font-bold">
+            {backupCodesModal.map((c) => (
+              <div key={c} className="rounded bg-white px-2.5 py-1.5 text-center shadow-2xs">
+                {c}
+              </div>
+            ))}
+          </div>
+          <button
+            onClick={() => {
+              setBackupCodesModal(null);
+              if (user?.role === "admin") navigate("/admin");
+            }}
+            className="mt-5 w-full rounded-lg bg-vibe py-3.5 text-xs font-extrabold text-white transition hover:bg-indigo"
+          >
+            I HAVE SAVED THESE CODES →
+          </button>
+        </div>
+      </main>
+    );
+  }
+
+  // Password reset view (?reset_token=...)
+  if (resetTokenParam) {
+    return (
+      <>
+        <PageIntro
+          crumb="HOME / RESET PASSWORD"
+          title="Choose a new password"
+          sub="Enter a strong new password (at least 10 characters). Active sessions on other devices will be signed out."
+        />
+        <main className="mx-auto max-w-md px-5 py-12">
+          <form
+            onSubmit={handleResetPasswordSubmit}
+            className="space-y-4 rounded-3xl border border-[#eee8f3] bg-white p-7 shadow-sm"
+          >
+            <label className="block text-xs font-bold">
+              New password *
+              <input
+                required
+                type="password"
+                minLength={10}
+                maxLength={128}
+                value={resetPasswordInput}
+                onChange={(e) => setResetPasswordInput(e.target.value)}
+                placeholder="At least 10 characters"
+                className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] px-3.5 py-3 text-sm font-normal outline-none focus:border-vibe"
+              />
+            </label>
+            <button
+              disabled={busy}
+              className="w-full rounded-lg bg-vibe py-3.5 text-xs font-extrabold text-white transition hover:bg-indigo disabled:opacity-50"
+            >
+              {busy ? "UPDATING..." : "UPDATE PASSWORD →"}
+            </button>
+          </form>
+        </main>
+      </>
+    );
+  }
+
   if (!user) {
     return (
       <>
         <PageIntro
           crumb="HOME / ACCOUNT"
-          title={mode === "login" ? "Welcome back" : "Join the VIBE"}
+          title={
+            mode === "register"
+              ? "Join the VIBE"
+              : mode === "forgot"
+              ? "Reset your password"
+              : mode === "2fa" || mode === "2fa-setup"
+              ? "Two-factor verification"
+              : "Welcome back"
+          }
           sub="Manage your orders, saved addresses and VIBE.pk account."
         />
         <main className="mx-auto max-w-md px-5 py-12">
-          <div className="rounded-3xl border border-[#eee8f3] bg-white p-7 shadow-sm">
-            <div className="mb-6 grid grid-cols-2 rounded-xl bg-[#f8f4fc] p-1 text-xs font-extrabold">
-              <button
-                type="button"
-                onClick={() => setMode("login")}
-                className={`rounded-lg py-2.5 transition ${
-                  mode === "login" ? "bg-white text-vibe shadow-xs" : "text-[#777]"
-                }`}
-              >
-                SIGN IN
-              </button>
-              <button
-                type="button"
-                onClick={() => setMode("register")}
-                className={`rounded-lg py-2.5 transition ${
-                  mode === "register" ? "bg-white text-vibe shadow-xs" : "text-[#777]"
-                }`}
-              >
-                CREATE ACCOUNT
-              </button>
+          {verifyingBanner && (
+            <div className="mb-5 flex items-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-xs font-bold text-emerald-800">
+              <CheckCircle2 size={16} /> {verifyingBanner}
             </div>
+          )}
 
-            <form onSubmit={handleAuthSubmit} className="space-y-4">
-              {mode === "register" && (
+          <div className="rounded-3xl border border-[#eee8f3] bg-white p-7 shadow-sm">
+            {mode === "2fa" ? (
+              <form onSubmit={handle2faLoginVerify} className="space-y-4">
+                <div className="flex items-center gap-2 text-vibe">
+                  <ShieldCheck size={20} />
+                  <h2 className="font-display text-lg font-extrabold">
+                    Authenticator Code
+                  </h2>
+                </div>
+                <p className="text-xs leading-5 text-[#68636e]">
+                  Enter the 6-digit code from your authenticator app (or a one-time backup code) to finish signing in.
+                </p>
                 <label className="block text-xs font-bold">
-                  Full name *
+                  6-digit code or backup code
                   <input
                     required
-                    value={authForm.name}
-                    onChange={(e) => setAuthForm({ ...authForm, name: e.target.value })}
-                    placeholder="Ayesha Khan"
+                    autoFocus
+                    value={twoFactorCode}
+                    onChange={(e) => setTwoFactorCode(e.target.value)}
+                    placeholder="123456"
+                    className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] px-3.5 py-3 text-center font-mono text-base tracking-widest outline-none focus:border-vibe"
+                  />
+                </label>
+                <button
+                  disabled={busy}
+                  className="w-full rounded-lg bg-vibe py-3.5 text-xs font-extrabold text-white transition hover:bg-indigo disabled:opacity-50"
+                >
+                  {busy ? "VERIFYING..." : "VERIFY & SIGN IN →"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMode("login")}
+                  className="w-full text-center text-xs font-bold text-[#777] hover:text-ink"
+                >
+                  ← Back to sign in
+                </button>
+              </form>
+            ) : mode === "2fa-setup" && setupQr ? (
+              <form onSubmit={handle2faBootstrapConfirm} className="space-y-4">
+                <p className="text-[10px] font-extrabold tracking-widest text-vibe">
+                  REQUIRED IN PRODUCTION
+                </p>
+                <h2 className="font-display text-lg font-extrabold">
+                  Set up Admin Two-Factor Auth
+                </h2>
+                <p className="text-xs leading-5 text-[#68636e]">
+                  Scan this QR code in Google Authenticator, Authy, or 1Password, then enter the 6-digit verification code.
+                </p>
+                <div className="flex flex-col items-center rounded-2xl border border-[#eee8f3] bg-[#fbf9fd] p-4">
+                  <img
+                    src={setupQr.qrDataUrl}
+                    alt="TOTP QR Code"
+                    className="h-44 w-44 rounded-xl bg-white p-2"
+                  />
+                  <p className="mt-3 text-[11px] text-[#777]">Manual key:</p>
+                  <code className="mt-1 select-all rounded bg-white px-2.5 py-1 font-mono text-xs font-bold">
+                    {setupQr.manualKey}
+                  </code>
+                </div>
+                <label className="block text-xs font-bold">
+                  6-digit code from app *
+                  <input
+                    required
+                    pattern="\d{6}"
+                    maxLength={6}
+                    value={twoFactorCode}
+                    onChange={(e) => setTwoFactorCode(e.target.value.replace(/\D/g, ""))}
+                    placeholder="000000"
+                    className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] px-3.5 py-3 text-center font-mono text-base tracking-widest outline-none focus:border-vibe"
+                  />
+                </label>
+                <button
+                  disabled={busy}
+                  className="w-full rounded-lg bg-vibe py-3.5 text-xs font-extrabold text-white transition hover:bg-indigo disabled:opacity-50"
+                >
+                  {busy ? "ACTIVATING 2FA..." : "ENABLE 2FA & CONTINUE →"}
+                </button>
+              </form>
+            ) : mode === "forgot" ? (
+              <form onSubmit={handleForgotSubmit} className="space-y-4">
+                <h2 className="font-display text-lg font-extrabold">
+                  Forgot your password?
+                </h2>
+                <p className="text-xs leading-5 text-[#68636e]">
+                  Enter your account email address and we will send you a 30-minute link to reset your password.
+                </p>
+                {forgotSentMsg && (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs font-medium text-emerald-800">
+                    {forgotSentMsg}
+                  </div>
+                )}
+                <label className="block text-xs font-bold">
+                  Email address *
+                  <input
+                    required
+                    type="email"
+                    maxLength={254}
+                    value={forgotEmail}
+                    onChange={(e) => setForgotEmail(e.target.value)}
+                    placeholder="you@example.com"
                     className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] px-3.5 py-3 text-sm font-normal outline-none focus:border-vibe"
                   />
                 </label>
-              )}
+                <button
+                  disabled={busy}
+                  className="w-full rounded-lg bg-vibe py-3.5 text-xs font-extrabold text-white transition hover:bg-indigo disabled:opacity-50"
+                >
+                  {busy ? "SENDING..." : "SEND RESET LINK →"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForgotSentMsg("");
+                    setMode("login");
+                  }}
+                  className="w-full text-center text-xs font-bold text-[#777] hover:text-ink"
+                >
+                  ← Back to sign in
+                </button>
+              </form>
+            ) : (
+              <>
+                <div className="mb-6 grid grid-cols-2 rounded-xl bg-[#f8f4fc] p-1 text-xs font-extrabold">
+                  <button
+                    type="button"
+                    onClick={() => setMode("login")}
+                    className={`rounded-lg py-2.5 transition ${
+                      mode === "login" ? "bg-white text-vibe shadow-xs" : "text-[#777]"
+                    }`}
+                  >
+                    SIGN IN
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMode("register")}
+                    className={`rounded-lg py-2.5 transition ${
+                      mode === "register" ? "bg-white text-vibe shadow-xs" : "text-[#777]"
+                    }`}
+                  >
+                    CREATE ACCOUNT
+                  </button>
+                </div>
 
-              <label className="block text-xs font-bold">
-                Email address *
-                <input
-                  required
-                  type="email"
-                  value={authForm.email}
-                  onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })}
-                  placeholder="you@example.com"
-                  className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] px-3.5 py-3 text-sm font-normal outline-none focus:border-vibe"
-                />
-              </label>
-
-              <label className="block text-xs font-bold">
-                Password *
-                <input
-                  required
-                  type="password"
-                  minLength={6}
-                  value={authForm.password}
-                  onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })}
-                  placeholder="••••••••"
-                  className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] px-3.5 py-3 text-sm font-normal outline-none focus:border-vibe"
-                />
-              </label>
-
-              {mode === "register" && (
-                <>
-                  <div className="grid gap-3 sm:grid-cols-2">
+                <form onSubmit={handleAuthSubmit} className="space-y-4">
+                  {mode === "register" && (
                     <label className="block text-xs font-bold">
-                      Phone
+                      Full name *
                       <input
-                        value={authForm.phone}
-                        onChange={(e) => setAuthForm({ ...authForm, phone: e.target.value })}
-                        placeholder="+92 300 1234567"
-                        className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] px-3.5 py-2.5 text-sm font-normal outline-none focus:border-vibe"
+                        required
+                        maxLength={100}
+                        value={authForm.name}
+                        onChange={(e) => setAuthForm({ ...authForm, name: e.target.value })}
+                        placeholder="Ayesha Khan"
+                        className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] px-3.5 py-3 text-sm font-normal outline-none focus:border-vibe"
                       />
                     </label>
-                    <label className="block text-xs font-bold">
-                      City
-                      <input
-                        value={authForm.city}
-                        onChange={(e) => setAuthForm({ ...authForm, city: e.target.value })}
-                        placeholder="Karachi"
-                        className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] px-3.5 py-2.5 text-sm font-normal outline-none focus:border-vibe"
-                      />
-                    </label>
-                  </div>
+                  )}
+
                   <label className="block text-xs font-bold">
-                    Default delivery address
+                    Email address *
                     <input
-                      value={authForm.address}
-                      onChange={(e) => setAuthForm({ ...authForm, address: e.target.value })}
-                      placeholder="House / Street / Block"
-                      className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] px-3.5 py-2.5 text-sm font-normal outline-none focus:border-vibe"
+                      required
+                      type="email"
+                      maxLength={254}
+                      value={authForm.email}
+                      onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })}
+                      placeholder="you@example.com"
+                      className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] px-3.5 py-3 text-sm font-normal outline-none focus:border-vibe"
                     />
                   </label>
-                </>
-              )}
 
-              <button
-                disabled={busy}
-                className="w-full rounded-lg bg-vibe py-3.5 text-xs font-extrabold text-white transition hover:bg-indigo disabled:opacity-50"
-              >
-                {busy ? "PLEASE WAIT..." : mode === "login" ? "SIGN IN →" : "CREATE ACCOUNT →"}
-              </button>
-            </form>
+                  <label className="block text-xs font-bold">
+                    <span className="flex items-center justify-between">
+                      <span>Password *</span>
+                      {mode === "login" && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setForgotEmail(authForm.email);
+                            setMode("forgot");
+                          }}
+                          className="text-[11px] font-bold text-vibe hover:underline"
+                        >
+                          Forgot password?
+                        </button>
+                      )}
+                    </span>
+                    <input
+                      required
+                      type="password"
+                      minLength={mode === "register" ? 10 : 1}
+                      maxLength={128}
+                      value={authForm.password}
+                      onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })}
+                      placeholder="••••••••••"
+                      className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] px-3.5 py-3 text-sm font-normal outline-none focus:border-vibe"
+                    />
+                    {mode === "register" && (
+                      <span className="mt-1 block text-[11px] font-normal text-[#777]">
+                        Minimum 10 characters; avoid common or predictable passwords.
+                      </span>
+                    )}
+                  </label>
 
-            {/* Quick demo access */}
-            <div className="mt-6 rounded-2xl border border-[#eee8f3] bg-[#fbf9fd] p-4">
-              <p className="flex items-center gap-1.5 text-[11px] font-extrabold text-vibe">
-                <KeyRound size={13} /> QUICK DEMO SIGN-IN
-              </p>
-              <p className="mt-1 text-[11px] text-[#777]">
-                Test the Admin Dashboard or a Customer account in one click:
-              </p>
-              <div className="mt-3 grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  id="demo-admin-login-btn"
-                  disabled={busy}
-                  onClick={() => quickLogin("admin@vibe.pk", "VibeAdmin123!")}
-                  className="rounded-lg bg-ink px-3 py-2.5 text-[11px] font-extrabold text-lime transition hover:bg-vibe hover:text-white"
-                >
-                  Admin Portal ↗
-                </button>
-                <button
-                  type="button"
-                  id="demo-customer-login-btn"
-                  disabled={busy}
-                  onClick={() => quickLogin("ayesha@example.com", "VibeUser123!")}
-                  className="rounded-lg border border-[#e8e1ee] bg-white px-3 py-2.5 text-[11px] font-bold transition hover:border-vibe"
-                >
-                  Customer (Ayesha)
-                </button>
-              </div>
-            </div>
+                  {mode === "register" && (
+                    <>
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <label className="block text-xs font-bold">
+                          Phone
+                          <input
+                            maxLength={30}
+                            value={authForm.phone}
+                            onChange={(e) => setAuthForm({ ...authForm, phone: e.target.value })}
+                            placeholder="+92 300 1234567"
+                            className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] px-3.5 py-2.5 text-sm font-normal outline-none focus:border-vibe"
+                          />
+                        </label>
+                        <label className="block text-xs font-bold">
+                          City
+                          <input
+                            maxLength={80}
+                            value={authForm.city}
+                            onChange={(e) => setAuthForm({ ...authForm, city: e.target.value })}
+                            placeholder="Karachi"
+                            className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] px-3.5 py-2.5 text-sm font-normal outline-none focus:border-vibe"
+                          />
+                        </label>
+                      </div>
+                      <label className="block text-xs font-bold">
+                        Default delivery address
+                        <input
+                          maxLength={300}
+                          value={authForm.address}
+                          onChange={(e) => setAuthForm({ ...authForm, address: e.target.value })}
+                          placeholder="House / Street / Block"
+                          className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] px-3.5 py-2.5 text-sm font-normal outline-none focus:border-vibe"
+                        />
+                      </label>
+                    </>
+                  )}
+
+                  <button
+                    disabled={busy}
+                    className="w-full rounded-lg bg-vibe py-3.5 text-xs font-extrabold text-white transition hover:bg-indigo disabled:opacity-50"
+                  >
+                    {busy ? "PLEASE WAIT..." : mode === "login" ? "SIGN IN →" : "CREATE ACCOUNT →"}
+                  </button>
+                </form>
+              </>
+            )}
           </div>
         </main>
       </>
@@ -259,6 +628,29 @@ export function AccountPage() {
       />
       <main className="mx-auto grid max-w-[1200px] gap-10 px-5 py-10 sm:px-8 lg:grid-cols-[360px_1fr]">
         <aside className="space-y-5">
+          {!user.email_verified ? (
+            <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
+              <div className="flex items-center gap-2 font-extrabold">
+                <AlertCircle size={15} /> Verify your email address
+              </div>
+              <p className="mt-1.5 leading-5 text-amber-800">
+                Verify <b>{user.email}</b> to link any previous guest orders and enable account recovery.
+              </p>
+              <button
+                type="button"
+                disabled={resendingVerify}
+                onClick={handleResendVerification}
+                className="mt-3 rounded-lg bg-amber-900 px-3.5 py-2 text-[11px] font-extrabold text-white transition hover:bg-ink disabled:opacity-50"
+              >
+                {resendingVerify ? "SENDING..." : "RESEND VERIFICATION EMAIL"}
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-bold text-emerald-800">
+              <CheckCircle2 size={15} /> Email verified ({user.email})
+            </div>
+          )}
+
           {user.role === "admin" && (
             <Link
               to="/admin"
@@ -282,6 +674,7 @@ export function AccountPage() {
                 Full name
                 <input
                   required
+                  maxLength={100}
                   value={profileForm.name}
                   onChange={(e) => setProfileForm({ ...profileForm, name: e.target.value })}
                   className="mt-1 w-full rounded-lg border border-[#e8e1ee] px-3 py-2.5 text-sm font-normal outline-none focus:border-vibe"
@@ -290,6 +683,7 @@ export function AccountPage() {
               <label className="block text-xs font-bold">
                 Phone
                 <input
+                  maxLength={30}
                   value={profileForm.phone}
                   onChange={(e) => setProfileForm({ ...profileForm, phone: e.target.value })}
                   placeholder="+92 300 0000000"
@@ -299,6 +693,7 @@ export function AccountPage() {
               <label className="block text-xs font-bold">
                 City
                 <input
+                  maxLength={80}
                   value={profileForm.city}
                   onChange={(e) => setProfileForm({ ...profileForm, city: e.target.value })}
                   placeholder="Karachi / Lahore / Islamabad"
@@ -308,6 +703,7 @@ export function AccountPage() {
               <label className="block text-xs font-bold">
                 Address
                 <input
+                  maxLength={300}
                   value={profileForm.address}
                   onChange={(e) => setProfileForm({ ...profileForm, address: e.target.value })}
                   placeholder="Street & Sector / Block"
@@ -377,6 +773,7 @@ export function AccountPage() {
                       <b className="text-base">{money(o.total)}</b>
                       <Link
                         to={`/track/${o.order_number}`}
+                        state={{ contact: o.email || user.email }}
                         className="rounded-lg border border-[#e8e1ee] px-3 py-2 text-[11px] font-extrabold transition hover:border-vibe hover:text-vibe"
                       >
                         TRACK ↗
@@ -415,18 +812,28 @@ const STEP_LABELS = {
 
 export function TrackOrderPage() {
   const { orderNumber } = useParams();
+  const location = useLocation();
+  const { user } = useStore();
+
+  const initialContact = location.state?.contact || user?.email || "";
   const [query, setQuery] = useState(orderNumber || "");
+  const [contact, setContact] = useState(initialContact);
   const [order, setOrder] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
-  const lookup = async (num) => {
-    const clean = String(num || "").trim();
-    if (!clean) return;
+  const lookup = async (num, contactValue) => {
+    const cleanNum = String(num || "").trim().toUpperCase();
+    const cleanContact = String(contactValue || "").trim();
+    if (!cleanNum || !cleanContact) return;
     setLoading(true);
     setError("");
     try {
-      const data = await apiFetch(`/api/orders/track/${encodeURIComponent(clean)}`);
+      const paramName = cleanContact.includes("@") ? "email" : "phone";
+      const qs = new URLSearchParams({ [paramName]: cleanContact }).toString();
+      const data = await apiFetch(
+        `/api/orders/track/${encodeURIComponent(cleanNum)}?${qs}`
+      );
       setOrder(data.order);
     } catch (err) {
       setOrder(null);
@@ -437,11 +844,15 @@ export function TrackOrderPage() {
   };
 
   useEffect(() => {
+    const passedContact = location.state?.contact || user?.email || "";
     if (orderNumber) {
-      setQuery(orderNumber);
-      lookup(orderNumber);
+      setQuery(orderNumber.toUpperCase());
+      if (passedContact) {
+        setContact(passedContact);
+        lookup(orderNumber, passedContact);
+      }
     }
-  }, [orderNumber]);
+  }, [orderNumber, location.state?.contact, user?.email]);
 
   const stepIndex = order ? STEPS.indexOf(order.status) : -1;
 
@@ -450,13 +861,13 @@ export function TrackOrderPage() {
       <PageIntro
         crumb="HOME / TRACK ORDER"
         title="Track your order"
-        sub="Enter your VIBE order number (e.g. VIBE-1002) for real-time dispatch updates."
+        sub="Enter your VIBE order number and the email or phone number used at checkout."
       />
       <main className="mx-auto max-w-3xl px-5 py-12 sm:px-8">
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            lookup(query);
+            lookup(query, contact);
           }}
           className="flex flex-col gap-3 rounded-2xl border border-[#eee8f3] bg-white p-4 shadow-xs sm:flex-row"
         >
@@ -464,10 +875,22 @@ export function TrackOrderPage() {
             <Search size={16} className="absolute left-3.5 top-3.5 text-[#999]" />
             <input
               required
+              maxLength={40}
               value={query}
               onChange={(e) => setQuery(e.target.value.toUpperCase())}
-              placeholder="Enter order number, e.g. VIBE-1002"
+              placeholder="Order number (e.g. VIBE-1002)"
               className="w-full rounded-xl border border-[#e8e1ee] py-3 pl-10 pr-4 text-sm font-bold uppercase outline-none focus:border-vibe"
+            />
+          </div>
+          <div className="relative flex-1">
+            <Mail size={16} className="absolute left-3.5 top-3.5 text-[#999]" />
+            <input
+              required
+              maxLength={254}
+              value={contact}
+              onChange={(e) => setContact(e.target.value)}
+              placeholder="Checkout email or phone"
+              className="w-full rounded-xl border border-[#e8e1ee] py-3 pl-10 pr-4 text-sm outline-none focus:border-vibe"
             />
           </div>
           <button
@@ -477,23 +900,6 @@ export function TrackOrderPage() {
             {loading ? "SEARCHING..." : "TRACK ORDER"}
           </button>
         </form>
-
-        <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-[#777]">
-          <span>Sample orders:</span>
-          {["VIBE-1001", "VIBE-1002", "VIBE-1003"].map((sample) => (
-            <button
-              key={sample}
-              type="button"
-              onClick={() => {
-                setQuery(sample);
-                lookup(sample);
-              }}
-              className="rounded-full border border-[#e8e1ee] px-2.5 py-1 text-[11px] font-bold hover:border-vibe hover:text-vibe"
-            >
-              {sample}
-            </button>
-          ))}
-        </div>
 
         {error && (
           <div className="mt-6 rounded-2xl border border-rose-200 bg-rose-50 p-5 text-sm font-medium text-rose-700">
@@ -508,7 +914,7 @@ export function TrackOrderPage() {
                 <p className="text-[10px] font-extrabold tracking-[2px] text-vibe">LIVE STATUS</p>
                 <h2 className="mt-1 font-display text-2xl font-extrabold">{order.order_number}</h2>
                 <p className="mt-1 text-xs text-[#777]">
-                  Ordered by {order.first_name} {order.last_name} · Delivering to {order.city}
+                  Placed {order.created_at} · Delivering to {order.city}
                 </p>
               </div>
               <span
@@ -552,15 +958,11 @@ export function TrackOrderPage() {
 
             <div className="grid gap-6 border-t border-[#eee8f3] pt-6 sm:grid-cols-2">
               <div className="text-xs leading-6">
-                <h4 className="font-display text-sm font-bold">Shipping destination</h4>
+                <h4 className="font-display text-sm font-bold">Dispatch destination</h4>
                 <p className="mt-2 text-[#5c5663]">
-                  {order.first_name} {order.last_name}
+                  City: <b className="text-ink">{order.city}</b>
                   <br />
-                  {order.street_address}
-                  <br />
-                  {order.city} {order.postal_code}
-                  <br />
-                  {order.phone}
+                  Full street address & contact details are hidden for your privacy.
                 </p>
               </div>
               <div className="text-xs leading-6">
@@ -579,8 +981,8 @@ export function TrackOrderPage() {
             <div className="mt-6 rounded-2xl bg-[#fbf9fd] p-5 text-xs">
               <h4 className="mb-3 font-display text-sm font-bold">Items in shipment</h4>
               <div className="space-y-2.5">
-                {order.items.map((it) => (
-                  <div key={it.id} className="flex justify-between">
+                {order.items.map((it, idx) => (
+                  <div key={`${it.product_id}-${idx}`} className="flex justify-between">
                     <span>
                       {it.product_emoji} <b>{it.product_name}</b> × {it.qty}
                     </span>

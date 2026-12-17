@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
-import { apiFetch, getToken, setToken } from "../api";
+import { apiFetch } from "../api";
 
 const INITIAL_PRODUCTS = [
   { id: 1, sku: "VB-HD-001", name: "Aura LED Desk Lamp", category: "Home Decor", price: 2999, was: 3999, stock: 24, emoji: "💡", tag: "BESTSELLER", rating: 4.9, description: "A sculptural glow-up for your desk, bedside or reading corner. Minimal design, warm lighting and a compact footprint.", color: "bg-[#F1E7FF]", featured: 1, active: 1 },
@@ -51,7 +51,7 @@ export function StoreProvider({ children }) {
   const refreshProducts = useCallback(async () => {
     try {
       setLoadingProducts(true);
-      const data = await apiFetch("/api/products");
+      const data = await apiFetch("/api/products?limit=48");
       setProducts(data.products || []);
     } catch (err) {
       console.error("Failed to fetch products:", err);
@@ -60,25 +60,25 @@ export function StoreProvider({ children }) {
     }
   }, []);
 
+  const refreshUser = useCallback(async () => {
+    try {
+      const data = await apiFetch("/api/auth/me");
+      setUser(data.user || null);
+      return data.user || null;
+    } catch {
+      setUser(null);
+      return null;
+    }
+  }, []);
+
   useEffect(() => {
     refreshProducts();
   }, [refreshProducts]);
 
-  // Restore user session if token exists
+  // Restore session from HttpOnly cookies (with transparent refresh fallback in apiFetch)
   useEffect(() => {
-    const token = getToken();
-    if (!token) {
-      setAuthLoading(false);
-      return;
-    }
-    apiFetch("/api/auth/me")
-      .then((data) => {
-        if (data.user) setUser(data.user);
-        else setToken("");
-      })
-      .catch(() => setToken(""))
-      .finally(() => setAuthLoading(false));
-  }, []);
+    refreshUser().finally(() => setAuthLoading(false));
+  }, [refreshUser]);
 
   // Sync cart prices/stock with latest DB products
   useEffect(() => {
@@ -115,8 +115,36 @@ export function StoreProvider({ children }) {
 
   const persistWish = (next) => {
     setWishlist(next);
-    localStorage.setItem("vibe_wishlist", JSON.stringify(next));
+    if (!user) localStorage.setItem("vibe_wishlist", JSON.stringify(next));
   };
+
+  // Sync wishlist with the server once signed in: merge the browser (guest) wishlist, then adopt server state.
+  useEffect(() => {
+    if (!user?.id) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        let local = [];
+        try {
+          local = JSON.parse(localStorage.getItem("vibe_wishlist") || "[]");
+        } catch {}
+        const ids = Array.isArray(local)
+          ? local.filter((x) => Number.isInteger(x) && x > 0).slice(0, 200)
+          : [];
+        const data = ids.length
+          ? await apiFetch("/api/wishlist/merge", { method: "POST", body: { product_ids: ids } })
+          : await apiFetch("/api/wishlist");
+        if (cancelled) return;
+        setWishlist(data.product_ids || []);
+        localStorage.removeItem("vibe_wishlist");
+      } catch (err) {
+        console.error("Wishlist sync failed:", err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id]);
 
   const add = (product, qty = 1) => {
     const live = products.find((p) => p.id === product.id) || product;
@@ -145,10 +173,22 @@ export function StoreProvider({ children }) {
     notify(`Added ${live.name} to your bag ✨`, "success");
   };
 
-  const toggleWish = (id) => {
+  const toggleWish = async (id) => {
     const exists = wishlist.includes(id);
-    persistWish(exists ? wishlist.filter((x) => x !== id) : [...wishlist, id]);
+    const next = exists ? wishlist.filter((x) => x !== id) : [...wishlist, id];
+    persistWish(next);
     notify(exists ? "Removed from wishlist" : "Saved to your wishlist ♡");
+    if (user) {
+      try {
+        const data = await apiFetch(`/api/wishlist/${id}`, {
+          method: exists ? "DELETE" : "PUT",
+        });
+        setWishlist(data.product_ids || next);
+      } catch {
+        setWishlist(wishlist);
+        notify("Could not update your wishlist. Please try again.", "error");
+      }
+    }
   };
 
   const updateQty = (id, delta) => {
@@ -180,10 +220,39 @@ export function StoreProvider({ children }) {
       method: "POST",
       body: { email, password },
     });
-    setToken(data.token);
+    if (data.requires2fa || data.requires2faSetup) {
+      return data;
+    }
     setUser(data.user);
     notify(`Welcome back, ${data.user.name.split(" ")[0]}!`, "success");
-    return data.user;
+    return data;
+  };
+
+  const completeTwoFactorLogin = async (challengeToken, code) => {
+    const data = await apiFetch("/api/auth/2fa/verify-login", {
+      method: "POST",
+      body: { challengeToken, code },
+    });
+    setUser(data.user);
+    notify(`Signed in with 2FA, ${data.user.name.split(" ")[0]}!`, "success");
+    return data;
+  };
+
+  const initTwoFactorBootstrap = async (setupToken) => {
+    return apiFetch("/api/auth/2fa/bootstrap-init", {
+      method: "POST",
+      body: { setupToken },
+    });
+  };
+
+  const confirmTwoFactorBootstrap = async (setupToken, code) => {
+    const data = await apiFetch("/api/auth/2fa/bootstrap-confirm", {
+      method: "POST",
+      body: { setupToken, code },
+    });
+    setUser(data.user);
+    notify("Two-factor authentication enabled!", "success");
+    return data;
   };
 
   const register = async (payload) => {
@@ -191,9 +260,11 @@ export function StoreProvider({ children }) {
       method: "POST",
       body: payload,
     });
-    setToken(data.token);
     setUser(data.user);
-    notify(`Welcome to VIBE.pk, ${data.user.name.split(" ")[0]}!`, "success");
+    notify(
+      `Welcome to VIBE.pk, ${data.user.name.split(" ")[0]}! Check your email to verify your account.`,
+      "success"
+    );
     return data.user;
   };
 
@@ -207,9 +278,15 @@ export function StoreProvider({ children }) {
     return data.user;
   };
 
-  const logout = () => {
-    setToken("");
+  const logout = async () => {
+    try {
+      await apiFetch("/api/auth/logout", {
+        method: "POST",
+        body: {},
+      });
+    } catch {}
     setUser(null);
+    setWishlist([]);
     notify("Signed out of your account.");
   };
 
@@ -220,8 +297,13 @@ export function StoreProvider({ children }) {
         loadingProducts,
         refreshProducts,
         user,
+        setUser,
+        refreshUser,
         authLoading,
         login,
+        completeTwoFactorLogin,
+        initTwoFactorBootstrap,
+        confirmTwoFactorBootstrap,
         register,
         updateProfile,
         logout,

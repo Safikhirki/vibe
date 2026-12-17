@@ -17,6 +17,8 @@ import {
   Lock,
   TrendingUp,
   Mail,
+  ShieldCheck,
+  History,
 } from "lucide-react";
 import { useStore } from "../context/StoreContext";
 import {
@@ -44,8 +46,31 @@ const EMPTY_PRODUCT = {
   active: true,
 };
 
+function formatAuditDiff(changes) {
+  if (!changes || typeof changes !== "object") return [];
+  const entries = [];
+  for (const [k, v] of Object.entries(changes)) {
+    if (v && typeof v === "object" && "from" in v && "to" in v) {
+      entries.push(`${k}: ${String(v.from)} → ${String(v.to)}`);
+    } else if (v !== undefined && v !== null && typeof v !== "object") {
+      entries.push(`${k}: ${String(v)}`);
+    }
+  }
+  return entries;
+}
+
 export function AdminDashboard() {
-  const { user, authLoading, login, refreshProducts, notify } = useStore();
+  const {
+    user,
+    setUser,
+    authLoading,
+    login,
+    completeTwoFactorLogin,
+    initTwoFactorBootstrap,
+    confirmTwoFactorBootstrap,
+    refreshProducts,
+    notify,
+  } = useStore();
   const [tab, setTab] = useState("overview");
 
   const [stats, setStats] = useState(null);
@@ -54,12 +79,14 @@ export function AdminDashboard() {
   const [customers, setCustomers] = useState([]);
   const [promos, setPromos] = useState([]);
   const [subscribers, setSubscribers] = useState([]);
+  const [auditLogs, setAuditLogs] = useState([]);
   const [loading, setLoading] = useState(false);
 
   // Filters
   const [orderStatusFilter, setOrderStatusFilter] = useState("all");
   const [orderSearch, setOrderSearch] = useState("");
   const [prodSearch, setProdSearch] = useState("");
+  const [auditEntityFilter, setAuditEntityFilter] = useState("all");
   const [expandedOrder, setExpandedOrder] = useState(null);
 
   // Product modal
@@ -73,24 +100,41 @@ export function AdminDashboard() {
     type: "percent",
     value: 10,
     min_order: 2000,
+    usage_limit: "",
+    per_user_limit: 1,
   });
+  const [reviews, setReviews] = useState([]);
 
-  // Admin gate login
-  const [loginEmail, setLoginEmail] = useState("admin@vibe.pk");
-  const [loginPass, setLoginPass] = useState("VibeAdmin123!");
+  // Admin gate login & 2FA state
+  const [loginEmail, setLoginEmail] = useState("");
+  const [loginPass, setLoginPass] = useState("");
   const [loggingIn, setLoggingIn] = useState(false);
+  const [gateStep, setGateStep] = useState("credentials"); // credentials | 2fa | 2fa-setup
+  const [gateChallengeToken, setGateChallengeToken] = useState("");
+  const [gateSetupToken, setGateSetupToken] = useState("");
+  const [gateSetupQr, setGateSetupQr] = useState(null);
+  const [gateOtpCode, setGateOtpCode] = useState("");
+
+  // Dashboard 2FA enrollment / disable & backup codes modal
+  const [twoFactorSetupData, setTwoFactorSetupData] = useState(null);
+  const [twoFactorConfirmCode, setTwoFactorConfirmCode] = useState("");
+  const [disable2faForm, setDisable2faForm] = useState({ password: "", code: "" });
+  const [twoFactorBusy, setTwoFactorBusy] = useState(false);
+  const [backupCodesModal, setBackupCodesModal] = useState(null);
 
   const loadAll = useCallback(async () => {
     if (user?.role !== "admin") return;
     setLoading(true);
     try {
-      const [s, o, p, c, pr, sub] = await Promise.all([
+      const [s, o, p, c, pr, sub, al, rv] = await Promise.all([
         apiFetch("/api/admin/stats"),
         apiFetch("/api/admin/orders"),
         apiFetch("/api/admin/products"),
         apiFetch("/api/admin/customers"),
         apiFetch("/api/admin/promos"),
         apiFetch("/api/admin/subscribers"),
+        apiFetch("/api/admin/audit-logs?limit=50"),
+        apiFetch("/api/admin/reviews"),
       ]);
       setStats(s);
       setOrders(o.orders || []);
@@ -98,6 +142,8 @@ export function AdminDashboard() {
       setCustomers(c.customers || []);
       setPromos(pr.promos || []);
       setSubscribers(sub.subscribers || []);
+      setAuditLogs(al.logs || []);
+      setReviews(rv.reviews || []);
     } catch (err) {
       notify(err.message, "error");
     } finally {
@@ -120,9 +166,50 @@ export function AdminDashboard() {
       e.preventDefault();
       setLoggingIn(true);
       try {
-        const u = await login(loginEmail, loginPass);
-        if (u.role !== "admin") {
+        const res = await login(loginEmail, loginPass);
+        if (res.requires2fa) {
+          setGateChallengeToken(res.challengeToken);
+          setGateOtpCode("");
+          setGateStep("2fa");
+          return;
+        }
+        if (res.requires2faSetup) {
+          setGateSetupToken(res.setupToken);
+          const qrInfo = await initTwoFactorBootstrap(res.setupToken);
+          setGateSetupQr(qrInfo);
+          setGateOtpCode("");
+          setGateStep("2fa-setup");
+          return;
+        }
+        if (res.user && res.user.role !== "admin") {
           notify("This account does not have Admin permissions.", "error");
+        }
+      } catch (err) {
+        notify(err.message, "error");
+      } finally {
+        setLoggingIn(false);
+      }
+    };
+
+    const handleGate2faVerify = async (e) => {
+      e.preventDefault();
+      setLoggingIn(true);
+      try {
+        await completeTwoFactorLogin(gateChallengeToken, gateOtpCode);
+      } catch (err) {
+        notify(err.message, "error");
+      } finally {
+        setLoggingIn(false);
+      }
+    };
+
+    const handleGate2faSetupConfirm = async (e) => {
+      e.preventDefault();
+      setLoggingIn(true);
+      try {
+        const res = await confirmTwoFactorBootstrap(gateSetupToken, gateOtpCode);
+        if (res.backupCodes?.length) {
+          setBackupCodesModal(res.backupCodes);
         }
       } catch (err) {
         notify(err.message, "error");
@@ -135,44 +222,117 @@ export function AdminDashboard() {
       <main className="mx-auto max-w-md px-5 py-16">
         <div className="rounded-3xl border border-[#eee8f3] bg-white p-8 shadow-sm">
           <div className="mx-auto grid h-12 w-12 place-items-center rounded-2xl bg-[#f3ebff] text-vibe">
-            <Lock size={22} />
+            {gateStep === "credentials" ? <Lock size={22} /> : <ShieldCheck size={22} />}
           </div>
           <h1 className="mt-4 text-center font-display text-2xl font-extrabold">
-            VIBE.pk Admin Portal
+            {gateStep === "2fa"
+              ? "Two-Factor Verification"
+              : gateStep === "2fa-setup"
+              ? "Set Up Admin 2FA"
+              : "VIBE.pk Admin Portal"}
           </h1>
           <p className="mt-2 text-center text-xs leading-5 text-[#777]">
-            Sign in with an administrator account to manage inventory, fulfill orders, and configure promo codes.
+            {gateStep === "2fa"
+              ? "Enter the 6-digit code from your authenticator app or a recovery backup code."
+              : gateStep === "2fa-setup"
+              ? "Two-factor authentication is required for administrators in production. Scan the QR code below to activate."
+              : "Sign in with an administrator account to manage inventory, fulfill orders, and configure promo codes."}
           </p>
 
-          <form onSubmit={handleGateLogin} className="mt-6 space-y-4">
-            <label className="block text-xs font-bold">
-              Admin Email
-              <input
-                required
-                type="email"
-                value={loginEmail}
-                onChange={(e) => setLoginEmail(e.target.value)}
-                className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] px-3.5 py-2.5 text-sm font-normal outline-none focus:border-vibe"
-              />
-            </label>
-            <label className="block text-xs font-bold">
-              Password
-              <input
-                required
-                type="password"
-                value={loginPass}
-                onChange={(e) => setLoginPass(e.target.value)}
-                className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] px-3.5 py-2.5 text-sm font-normal outline-none focus:border-vibe"
-              />
-            </label>
-            <button
-              disabled={loggingIn}
-              id="admin-gate-submit"
-              className="w-full rounded-lg bg-vibe py-3.5 text-xs font-extrabold text-white transition hover:bg-indigo"
-            >
-              {loggingIn ? "SIGNING IN..." : "SIGN IN TO ADMIN DASHBOARD →"}
-            </button>
-          </form>
+          {gateStep === "2fa" ? (
+            <form onSubmit={handleGate2faVerify} className="mt-6 space-y-4">
+              <label className="block text-xs font-bold">
+                6-Digit Authenticator or Backup Code
+                <input
+                  required
+                  autoFocus
+                  value={gateOtpCode}
+                  onChange={(e) => setGateOtpCode(e.target.value)}
+                  placeholder="123456"
+                  className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] px-3.5 py-2.5 text-center font-mono text-base tracking-widest outline-none focus:border-vibe"
+                />
+              </label>
+              <button
+                disabled={loggingIn}
+                className="w-full rounded-lg bg-vibe py-3.5 text-xs font-extrabold text-white transition hover:bg-indigo"
+              >
+                {loggingIn ? "VERIFYING..." : "VERIFY & OPEN DASHBOARD →"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setGateStep("credentials")}
+                className="w-full text-center text-xs font-bold text-[#777] hover:text-ink"
+              >
+                ← Back to sign in
+              </button>
+            </form>
+          ) : gateStep === "2fa-setup" && gateSetupQr ? (
+            <form onSubmit={handleGate2faSetupConfirm} className="mt-6 space-y-4">
+              <div className="flex flex-col items-center rounded-2xl border border-[#eee8f3] bg-[#fbf9fd] p-4">
+                <img
+                  src={gateSetupQr.qrDataUrl}
+                  alt="Admin TOTP QR Code"
+                  className="h-44 w-44 rounded-xl bg-white p-2"
+                />
+                <span className="mt-2 text-[11px] text-[#777]">Manual setup key:</span>
+                <code className="mt-1 select-all rounded bg-white px-2.5 py-1 font-mono text-xs font-bold">
+                  {gateSetupQr.manualKey}
+                </code>
+              </div>
+              <label className="block text-xs font-bold">
+                6-Digit Verification Code *
+                <input
+                  required
+                  pattern="\d{6}"
+                  maxLength={6}
+                  value={gateOtpCode}
+                  onChange={(e) => setGateOtpCode(e.target.value.replace(/\D/g, ""))}
+                  placeholder="000000"
+                  className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] px-3.5 py-2.5 text-center font-mono text-base tracking-widest outline-none focus:border-vibe"
+                />
+              </label>
+              <button
+                disabled={loggingIn}
+                className="w-full rounded-lg bg-vibe py-3.5 text-xs font-extrabold text-white transition hover:bg-indigo"
+              >
+                {loggingIn ? "ACTIVATING..." : "ENABLE 2FA & SIGN IN →"}
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handleGateLogin} className="mt-6 space-y-4">
+              <label className="block text-xs font-bold">
+                Admin Email
+                <input
+                  required
+                  type="email"
+                  autoComplete="username"
+                  placeholder="admin@yourdomain.com"
+                  value={loginEmail}
+                  onChange={(e) => setLoginEmail(e.target.value)}
+                  className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] px-3.5 py-2.5 text-sm font-normal outline-none focus:border-vibe"
+                />
+              </label>
+              <label className="block text-xs font-bold">
+                Password
+                <input
+                  required
+                  type="password"
+                  autoComplete="current-password"
+                  placeholder="••••••••••"
+                  value={loginPass}
+                  onChange={(e) => setLoginPass(e.target.value)}
+                  className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] px-3.5 py-2.5 text-sm font-normal outline-none focus:border-vibe"
+                />
+              </label>
+              <button
+                disabled={loggingIn}
+                id="admin-gate-submit"
+                className="w-full rounded-lg bg-vibe py-3.5 text-xs font-extrabold text-white transition hover:bg-indigo"
+              >
+                {loggingIn ? "SIGNING IN..." : "SIGN IN TO ADMIN DASHBOARD →"}
+              </button>
+            </form>
+          )}
         </div>
       </main>
     );
@@ -224,18 +384,36 @@ export function AdminDashboard() {
     e.preventDefault();
     setSavingProduct(true);
     try {
+      const payload = {
+        name: String(editingProduct.name || "").trim(),
+        ...(String(editingProduct.sku || "").trim()
+          ? { sku: String(editingProduct.sku || "").trim() }
+          : {}),
+        category: String(editingProduct.category || "Home Decor").trim(),
+        description: String(editingProduct.description || "").trim(),
+        price: Math.round(Number(editingProduct.price)),
+        was: Math.round(Number(editingProduct.was ?? editingProduct.price)),
+        stock: Math.floor(Number(editingProduct.stock ?? 0)),
+        emoji: String(editingProduct.emoji || "✨").trim() || "✨",
+        image_url: String(editingProduct.image_url || "").trim(),
+        tag: String(editingProduct.tag || "NEW DROP").trim(),
+        color: String(editingProduct.color || "bg-[#F1E7FF]").trim(),
+        featured: Boolean(editingProduct.featured),
+        active: Boolean(editingProduct.active),
+      };
+
       if (editingProduct.id) {
         await apiFetch(`/api/admin/products/${editingProduct.id}`, {
           method: "PUT",
-          body: editingProduct,
+          body: payload,
         });
-        notify(`Updated "${editingProduct.name}"`, "success");
+        notify(`Updated "${payload.name}"`, "success");
       } else {
         await apiFetch("/api/admin/products", {
           method: "POST",
-          body: editingProduct,
+          body: payload,
         });
-        notify(`Added "${editingProduct.name}" to catalog!`, "success");
+        notify(`Added "${payload.name}" to catalog!`, "success");
       }
       setProductModalOpen(false);
       setEditingProduct(null);
@@ -265,10 +443,27 @@ export function AdminDashboard() {
     try {
       await apiFetch("/api/admin/promos", {
         method: "POST",
-        body: promoForm,
+        body: {
+          code: String(promoForm.code || "").trim(),
+          type: promoForm.type,
+          value: Math.round(Number(promoForm.value)),
+          min_order: Math.round(Number(promoForm.min_order || 0)),
+          usage_limit: promoForm.usage_limit === "" ? null : Math.round(Number(promoForm.usage_limit)),
+          per_user_limit: Math.max(1, Math.round(Number(promoForm.per_user_limit || 1))),
+        },
       });
-      setPromoForm({ code: "", type: "percent", value: 10, min_order: 2000 });
+      setPromoForm({ code: "", type: "percent", value: 10, min_order: 2000, usage_limit: "", per_user_limit: 1 });
       notify("Promo code created!", "success");
+      loadAll();
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
+
+  const moderateReview = async (id, status) => {
+    try {
+      await apiFetch(`/api/admin/reviews/${id}`, { method: "PATCH", body: { status } });
+      notify(`Review ${status}`, "success");
       loadAll();
     } catch (err) {
       notify(err.message, "error");
@@ -297,6 +492,64 @@ export function AdminDashboard() {
     }
   };
 
+  const handleStart2faSetup = async () => {
+    setTwoFactorBusy(true);
+    try {
+      const data = await apiFetch("/api/auth/2fa/setup", {
+        method: "POST",
+        body: {},
+      });
+      setTwoFactorSetupData(data);
+      setTwoFactorConfirmCode("");
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setTwoFactorBusy(false);
+    }
+  };
+
+  const handleConfirm2faEnable = async (e) => {
+    e.preventDefault();
+    setTwoFactorBusy(true);
+    try {
+      const data = await apiFetch("/api/auth/2fa/enable", {
+        method: "POST",
+        body: { code: twoFactorConfirmCode },
+      });
+      setUser(data.user);
+      setTwoFactorSetupData(null);
+      setTwoFactorConfirmCode("");
+      if (data.backupCodes?.length) {
+        setBackupCodesModal(data.backupCodes);
+      }
+      notify("Two-factor authentication enabled!", "success");
+      loadAll();
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setTwoFactorBusy(false);
+    }
+  };
+
+  const handleDisable2fa = async (e) => {
+    e.preventDefault();
+    setTwoFactorBusy(true);
+    try {
+      const data = await apiFetch("/api/auth/2fa/disable", {
+        method: "POST",
+        body: disable2faForm,
+      });
+      setUser(data.user);
+      setDisable2faForm({ password: "", code: "" });
+      notify("Two-factor authentication disabled.", "success");
+      loadAll();
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setTwoFactorBusy(false);
+    }
+  };
+
   const filteredOrders = orders.filter((o) => {
     const statusOk = orderStatusFilter === "all" || o.status === orderStatusFilter;
     const q = orderSearch.trim().toLowerCase();
@@ -319,6 +572,10 @@ export function AdminDashboard() {
       p.category.toLowerCase().includes(q)
     );
   });
+
+  const filteredAuditLogs = auditLogs.filter(
+    (log) => auditEntityFilter === "all" || log.entity_type === auditEntityFilter
+  );
 
   const kpis = stats?.kpis || {};
 
@@ -369,6 +626,7 @@ export function AdminDashboard() {
             ["orders", `Orders (${orders.length})`, ShoppingBag],
             ["products", `Products & Stock (${adminProducts.length})`, Package],
             ["promos", `Promos & Customers`, Users],
+            ["audit", `Audit & Security (${auditLogs.length})`, ShieldCheck],
           ].map(([key, label, Icon]) => (
             <button
               key={key}
@@ -579,6 +837,44 @@ export function AdminDashboard() {
                   </tbody>
                 </table>
               </div>
+            </div>
+
+            <div className="rounded-2xl border border-[#eee8f3] bg-white p-6">
+              <div className="mb-4 flex items-center justify-between">
+                <h2 className="flex items-center gap-2 font-display text-lg font-bold">
+                  <History size={18} className="text-vibe" /> Recent admin audit trail
+                </h2>
+                <button
+                  onClick={() => setTab("audit")}
+                  className="text-xs font-extrabold text-vibe hover:underline"
+                >
+                  View all logs & 2FA →
+                </button>
+              </div>
+              {auditLogs.length === 0 ? (
+                <p className="text-xs text-[#777]">
+                  No admin actions recorded yet. Product, stock, order, and promo updates appear here automatically.
+                </p>
+              ) : (
+                <div className="divide-y divide-[#eee8f3]">
+                  {auditLogs.slice(0, 6).map((log) => (
+                    <div
+                      key={log.id}
+                      className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
+                    >
+                      <div>
+                        <span className="mr-2 rounded bg-[#f3ebff] px-2 py-0.5 font-mono text-[10px] font-extrabold text-vibe">
+                          {log.action}
+                        </span>
+                        <b className="text-ink">{log.summary}</b>
+                      </div>
+                      <span className="text-[11px] text-[#777]">
+                        {log.admin_email} · {String(log.created_at).slice(0, 19).replace("T", " ")}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -958,6 +1254,26 @@ export function AdminDashboard() {
                       className="mt-1 w-full rounded-lg border border-[#e8e1ee] px-3 py-2 text-xs outline-none focus:border-vibe"
                     />
                   </label>
+                  <label className="block text-xs font-bold">
+                    Total uses (blank = unlimited)
+                    <input
+                      type="number"
+                      min={1}
+                      value={promoForm.usage_limit}
+                      onChange={(e) => setPromoForm({ ...promoForm, usage_limit: e.target.value })}
+                      className="mt-1 w-full rounded-lg border border-[#e8e1ee] px-3 py-2 text-xs outline-none focus:border-vibe"
+                    />
+                  </label>
+                  <label className="block text-xs font-bold">
+                    Uses per customer
+                    <input
+                      type="number"
+                      min={1}
+                      value={promoForm.per_user_limit}
+                      onChange={(e) => setPromoForm({ ...promoForm, per_user_limit: e.target.value })}
+                      className="mt-1 w-full rounded-lg border border-[#e8e1ee] px-3 py-2 text-xs outline-none focus:border-vibe"
+                    />
+                  </label>
                 </div>
                 <button className="mt-4 w-full rounded-lg bg-vibe py-2.5 text-xs font-extrabold text-white transition hover:bg-indigo">
                   ADD PROMO CODE
@@ -976,7 +1292,7 @@ export function AdminDashboard() {
                         <b className="font-display text-sm text-vibe">{pr.code}</b>
                         <p className="text-[11px] text-[#777]">
                           {pr.type === "percent" ? `${pr.value}% off` : `${money(pr.value)} off`} ·
-                          Min {money(pr.min_order)} · Used {pr.usage_count}×
+                          Min {money(pr.min_order)} · Used {pr.usage_count}{pr.usage_limit ? `/${pr.usage_limit}` : ""}× · {pr.per_user_limit}/customer
                         </p>
                       </div>
                       <div className="flex items-center gap-2">
@@ -1005,6 +1321,49 @@ export function AdminDashboard() {
 
             {/* Customers & Subscribers */}
             <div className="space-y-5">
+              <div className="rounded-2xl border border-[#eee8f3] bg-white p-6">
+                <h3 className="font-display text-base font-bold">
+                  Review moderation ({reviews.filter((r) => r.status === "pending").length} pending)
+                </h3>
+                <div className="mt-3 max-h-80 space-y-2 overflow-auto">
+                  {reviews.length === 0 && (
+                    <p className="text-xs text-[#777]">No reviews yet.</p>
+                  )}
+                  {reviews.map((r) => (
+                    <div key={r.id} className="rounded-xl border border-[#eee8f3] p-3 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <b>
+                          {r.product_name} · {"★".repeat(r.rating)}
+                        </b>
+                        <span className="rounded-full bg-[#f8f4fc] px-2 py-0.5 text-[10px] font-extrabold">
+                          {r.status.toUpperCase()}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[#5c5663]">{r.comment}</p>
+                      <p className="mt-1 text-[11px] text-[#999]">— {r.user_name}, {r.city}</p>
+                      <div className="mt-2 flex gap-2">
+                        {r.status !== "approved" && (
+                          <button
+                            onClick={() => moderateReview(r.id, "approved")}
+                            className="rounded bg-emerald-100 px-2 py-1 text-[10px] font-extrabold text-emerald-800"
+                          >
+                            APPROVE
+                          </button>
+                        )}
+                        {r.status !== "hidden" && (
+                          <button
+                            onClick={() => moderateReview(r.id, "hidden")}
+                            className="rounded bg-rose-100 px-2 py-1 text-[10px] font-extrabold text-rose-800"
+                          >
+                            HIDE
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
               <div className="rounded-2xl border border-[#eee8f3] bg-white p-6">
                 <h2 className="font-display text-lg font-bold">
                   Registered accounts ({customers.length})
@@ -1053,7 +1412,226 @@ export function AdminDashboard() {
             </div>
           </div>
         )}
+
+        {/* ================= AUDIT LOGS & ADMIN 2FA SECURITY TAB ================= */}
+        {tab === "audit" && (
+          <div className="grid gap-6 lg:grid-cols-[380px_1fr]">
+            <div className="h-fit rounded-2xl border border-[#eee8f3] bg-white p-6">
+              <div className="flex items-center justify-between">
+                <h2 className="flex items-center gap-2 font-display text-lg font-bold">
+                  <ShieldCheck size={19} className="text-vibe" /> Admin 2FA (TOTP)
+                </h2>
+                <span
+                  className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${
+                    user.totp_enabled
+                      ? "bg-emerald-100 text-emerald-800"
+                      : "bg-amber-100 text-amber-800"
+                  }`}
+                >
+                  {user.totp_enabled ? "ENABLED" : "NOT ENABLED"}
+                </span>
+              </div>
+
+              <p className="mt-2 text-xs leading-5 text-[#68636e]">
+                Protect store operations with an authenticator app (Google Authenticator, Authy, 1Password). Required for all administrators in production.
+              </p>
+
+              {!user.totp_enabled ? (
+                twoFactorSetupData ? (
+                  <form onSubmit={handleConfirm2faEnable} className="mt-4 space-y-4">
+                    <div className="flex flex-col items-center rounded-2xl border border-[#eee8f3] bg-[#fbf9fd] p-4">
+                      <img
+                        src={twoFactorSetupData.qrDataUrl}
+                        alt="TOTP QR Code"
+                        className="h-44 w-44 rounded-xl bg-white p-2"
+                      />
+                      <span className="mt-2 text-[11px] text-[#777]">Manual key:</span>
+                      <code className="mt-1 select-all rounded bg-white px-2.5 py-1 font-mono text-xs font-bold">
+                        {twoFactorSetupData.manualKey}
+                      </code>
+                    </div>
+
+                    <label className="block text-xs font-bold">
+                      Enter 6-digit code from app *
+                      <input
+                        required
+                        pattern="\d{6}"
+                        maxLength={6}
+                        value={twoFactorConfirmCode}
+                        onChange={(e) =>
+                          setTwoFactorConfirmCode(e.target.value.replace(/\D/g, ""))
+                        }
+                        placeholder="000000"
+                        className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] px-3 py-2.5 text-center font-mono text-base tracking-widest outline-none focus:border-vibe"
+                      />
+                    </label>
+
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setTwoFactorSetupData(null)}
+                        className="flex-1 rounded-lg border border-[#e8e1ee] py-2.5 text-xs font-bold"
+                      >
+                        CANCEL
+                      </button>
+                      <button
+                        disabled={twoFactorBusy}
+                        className="flex-1 rounded-lg bg-vibe py-2.5 text-xs font-extrabold text-white transition hover:bg-indigo"
+                      >
+                        {twoFactorBusy ? "VERIFYING..." : "ACTIVATE 2FA"}
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={twoFactorBusy}
+                    onClick={handleStart2faSetup}
+                    className="mt-5 w-full rounded-lg bg-vibe py-3 text-xs font-extrabold text-white transition hover:bg-indigo disabled:opacity-50"
+                  >
+                    {twoFactorBusy ? "GENERATING..." : "SET UP AUTHENTICATOR APP →"}
+                  </button>
+                )
+              ) : (
+                <form onSubmit={handleDisable2fa} className="mt-5 space-y-3 border-t border-[#eee8f3] pt-4">
+                  <p className="text-[11px] font-bold text-[#68636e]">
+                    Disable 2FA (development only)
+                  </p>
+                  <input
+                    required
+                    type="password"
+                    placeholder="Current password"
+                    value={disable2faForm.password}
+                    onChange={(e) =>
+                      setDisable2faForm({ ...disable2faForm, password: e.target.value })
+                    }
+                    className="w-full rounded-lg border border-[#e8e1ee] px-3 py-2.5 text-xs outline-none focus:border-vibe"
+                  />
+                  <input
+                    required
+                    placeholder="6-digit 2FA or backup code"
+                    value={disable2faForm.code}
+                    onChange={(e) =>
+                      setDisable2faForm({ ...disable2faForm, code: e.target.value })
+                    }
+                    className="w-full rounded-lg border border-[#e8e1ee] px-3 py-2.5 font-mono text-xs outline-none focus:border-vibe"
+                  />
+                  <button
+                    disabled={twoFactorBusy}
+                    className="w-full rounded-lg border border-rose-200 bg-rose-50 py-2.5 text-xs font-extrabold text-rose-700 transition hover:bg-rose-100"
+                  >
+                    {twoFactorBusy ? "UPDATING..." : "DISABLE 2FA"}
+                  </button>
+                </form>
+              )}
+            </div>
+
+            <div className="rounded-2xl border border-[#eee8f3] bg-white p-6">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#eee8f3] pb-4">
+                <div>
+                  <h2 className="font-display text-lg font-bold">
+                    Admin Audit Logs ({filteredAuditLogs.length})
+                  </h2>
+                  <p className="mt-0.5 text-xs text-[#777]">
+                    Immutable record of product price/stock updates, order status changes, promo edits, and security actions.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {["all", "product", "order", "promo", "account"].map((ent) => (
+                    <button
+                      key={ent}
+                      type="button"
+                      onClick={() => setAuditEntityFilter(ent)}
+                      className={`rounded-full px-3 py-1 text-[11px] font-extrabold uppercase transition ${
+                        auditEntityFilter === ent
+                          ? "bg-vibe text-white"
+                          : "bg-[#f8f4fc] text-[#68636e] hover:text-ink"
+                      }`}
+                    >
+                      {ent}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {filteredAuditLogs.length === 0 ? (
+                <p className="py-10 text-center text-xs text-[#777]">
+                  No audit log entries match this filter yet.
+                </p>
+              ) : (
+                <div className="mt-3 divide-y divide-[#eee8f3]">
+                  {filteredAuditLogs.map((log) => {
+                    const diffs = formatAuditDiff(log.changes);
+                    return (
+                      <div key={log.id} className="py-3.5 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="rounded bg-[#f3ebff] px-2 py-0.5 font-mono text-[10px] font-extrabold text-vibe">
+                              {log.action}
+                            </span>
+                            <b className="text-ink">{log.summary}</b>
+                          </div>
+                          <span className="text-[11px] text-[#777]">
+                            {String(log.created_at).slice(0, 19).replace("T", " ")}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[11px] text-[#777]">
+                          Actor: <b className="text-[#5c5663]">{log.admin_name || "Admin"}</b> ({log.admin_email})
+                          {log.entity_id ? ` · ${log.entity_type} #${log.entity_id}` : ""}
+                        </p>
+                        {diffs.length > 0 && (
+                          <div className="mt-2 flex flex-wrap gap-1.5">
+                            {diffs.map((d, idx) => (
+                              <span
+                                key={idx}
+                                className="rounded-md border border-[#eee8f3] bg-[#fbf9fd] px-2 py-0.5 font-mono text-[11px] text-[#4b4453]"
+                              >
+                                {d}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </main>
+
+      {/* ================= 2FA BACKUP CODES MODAL ================= */}
+      {backupCodesModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-3xl bg-white p-7 shadow-2xl">
+            <p className="text-[10px] font-extrabold tracking-widest text-vibe">
+              ONE-TIME RECOVERY CODES
+            </p>
+            <h2 className="mt-1.5 font-display text-xl font-extrabold">
+              Save your 2FA backup codes
+            </h2>
+            <p className="mt-2 text-xs leading-5 text-[#68636e]">
+              Store these 8 recovery codes safely. Each code works once if you lose your phone.
+            </p>
+            <div className="mt-4 grid grid-cols-2 gap-2 rounded-2xl bg-[#fbf9fd] p-4 font-mono text-xs font-bold">
+              {backupCodesModal.map((code) => (
+                <div key={code} className="rounded bg-white px-2.5 py-1.5 text-center shadow-2xs">
+                  {code}
+                </div>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setBackupCodesModal(null)}
+              className="mt-5 w-full rounded-lg bg-vibe py-3 text-xs font-extrabold text-white transition hover:bg-indigo"
+            >
+              I HAVE SAVED THESE CODES
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* ================= ADD / EDIT PRODUCT MODAL ================= */}
       {productModalOpen && editingProduct && (

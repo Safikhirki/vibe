@@ -1,35 +1,136 @@
-const TOKEN_KEY = "vibe_token";
+// Clean up any legacy Phase 1 token from localStorage; sessions now use HttpOnly cookies exclusively.
+try {
+  localStorage.removeItem("vibe_token");
+} catch {}
 
-export function getToken() {
-  return localStorage.getItem(TOKEN_KEY) || "";
+const CSRF_COOKIE_NAME = "vibe_csrf";
+
+function readCookie(name) {
+  if (typeof document === "undefined" || !document.cookie) return "";
+  const pairs = document.cookie.split(";");
+  for (const pair of pairs) {
+    const eq = pair.indexOf("=");
+    if (eq === -1) continue;
+    const key = pair.slice(0, eq).trim();
+    if (key === name) {
+      try {
+        return decodeURIComponent(pair.slice(eq + 1).trim());
+      } catch {
+        return pair.slice(eq + 1).trim();
+      }
+    }
+  }
+  return "";
 }
 
-export function setToken(token) {
-  if (token) localStorage.setItem(TOKEN_KEY, token);
-  else localStorage.removeItem(TOKEN_KEY);
+let csrfInitPromise = null;
+
+async function ensureCsrfToken(forceRefresh = false) {
+  const existing = !forceRefresh ? readCookie(CSRF_COOKIE_NAME) : "";
+  if (existing) return existing;
+
+  if (!csrfInitPromise) {
+    csrfInitPromise = fetch("/api/auth/csrf", {
+      method: "GET",
+      credentials: "include",
+    })
+      .then((r) => r.json().catch(() => ({})))
+      .then((d) => d.csrfToken || readCookie(CSRF_COOKIE_NAME) || "")
+      .finally(() => {
+        csrfInitPromise = null;
+      });
+  }
+  return csrfInitPromise;
 }
 
-export async function apiFetch(path, options = {}) {
-  const token = getToken();
+const NO_REFRESH_PATHS = new Set([
+  "/api/auth/login",
+  "/api/auth/register",
+  "/api/auth/refresh",
+  "/api/auth/logout",
+  "/api/auth/forgot-password",
+  "/api/auth/reset-password",
+  "/api/auth/verify-email",
+  "/api/auth/2fa/verify-login",
+  "/api/auth/2fa/bootstrap-init",
+  "/api/auth/2fa/bootstrap-confirm",
+]);
+
+let refreshPromise = null;
+
+async function tryRefreshSession() {
+  if (!refreshPromise) {
+    refreshPromise = (async () => {
+      const csrf = await ensureCsrfToken();
+      const res = await fetch("/api/auth/refresh", {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          ...(csrf ? { "X-CSRF-Token": csrf } : {}),
+        },
+        body: "{}",
+      });
+      return res.ok;
+    })()
+      .catch(() => false)
+      .finally(() => {
+        refreshPromise = null;
+      });
+  }
+  return refreshPromise;
+}
+
+export async function apiFetch(path, options = {}, _retried = false) {
+  const method = String(options.method || "GET").toUpperCase();
+  const isMutating = !["GET", "HEAD", "OPTIONS"].includes(method);
+
+  let csrfToken = "";
+  if (isMutating) {
+    csrfToken = await ensureCsrfToken();
+  }
+
   const headers = {
-    ...(options.body ? { "Content-Type": "application/json" } : {}),
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(options.body !== undefined ? { "Content-Type": "application/json" } : {}),
+    ...(isMutating && csrfToken ? { "X-CSRF-Token": csrfToken } : {}),
     ...(options.headers || {}),
   };
 
   const res = await fetch(path, {
     ...options,
+    method,
+    credentials: "include",
     headers,
     body:
-      options.body && typeof options.body !== "string"
+      options.body !== undefined && typeof options.body !== "string"
         ? JSON.stringify(options.body)
         : options.body,
   });
 
+  const cleanPath = String(path).split("?")[0];
   const data = await res.json().catch(() => ({}));
+
+  if (
+    res.status === 403 &&
+    data?.code === "CSRF_INVALID" &&
+    isMutating &&
+    !_retried
+  ) {
+    await ensureCsrfToken(true);
+    return apiFetch(path, options, true);
+  }
+
+  if (res.status === 401 && !_retried && !NO_REFRESH_PATHS.has(cleanPath)) {
+    const refreshed = await tryRefreshSession();
+    if (refreshed) {
+      return apiFetch(path, options, true);
+    }
+  }
+
   if (!res.ok) {
     const err = new Error(data.error || `Request failed (${res.status})`);
     err.status = res.status;
+    err.code = data.code;
     throw err;
   }
   return data;

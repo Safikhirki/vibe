@@ -1,3 +1,4 @@
+import "./env.js";
 import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -8,11 +9,12 @@ const ROOT = path.join(__dirname, "..");
 const PGDATA = path.join(ROOT, "data", "pgdata");
 const PGLOG = path.join(ROOT, "data", "postgres.log");
 const PG_BIN = "/usr/lib/postgresql/16/bin";
+const PG_PORT = String(process.env.PGPORT || "5432");
 
 // Ensure local PostgreSQL cluster is running if present
 if (fs.existsSync(PGDATA) && fs.existsSync(path.join(PG_BIN, "pg_isready"))) {
   try {
-    execFileSync(path.join(PG_BIN, "pg_isready"), ["-h", "127.0.0.1", "-p", "5432"], {
+    execFileSync(path.join(PG_BIN, "pg_isready"), ["-h", "127.0.0.1", "-p", PG_PORT], {
       stdio: "ignore",
     });
   } catch {
