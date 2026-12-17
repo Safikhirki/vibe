@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import * as Sentry from "@sentry/node";
 import express from "express";
 import multer from "multer";
+import { adjustOrderStock, restoreOrderStockOnce } from "./stock.js";
 import {
   pool,
   initDatabase,
@@ -2514,13 +2515,7 @@ app.post(
       }
 
       if (!locked.stock_restored) {
-        await client.query(
-          `UPDATE products p
-           SET stock = p.stock + oi.quantity, updated_at = NOW()
-           FROM order_items oi
-           WHERE oi.order_id = $1 AND p.id = oi.product_id`,
-          [locked.id]
-        );
+        await restoreOrderStockOnce(client, locked.id, locked.stock_restored);
       }
 
       await client.query(
@@ -3380,33 +3375,9 @@ app.patch(
       let stockRestored = Boolean(order.stock_restored);
 
       if (nextStatus === "cancelled" && !stockRestored) {
-        await client.query(
-          `UPDATE products p
-           SET stock = p.stock + oi.quantity, updated_at = NOW()
-           FROM order_items oi
-           WHERE oi.order_id = $1 AND p.id = oi.product_id`,
-          [id]
-        );
-        stockRestored = true;
+        stockRestored = await restoreOrderStockOnce(client, id, stockRestored);
       } else if (nextStatus !== "cancelled" && stockRestored) {
-        const itemsRes = await client.query(
-          "SELECT COUNT(*)::int AS c FROM order_items WHERE order_id = $1",
-          [id]
-        );
-        const deductRes = await client.query(
-          `UPDATE products p
-           SET stock = p.stock - oi.quantity, updated_at = NOW()
-           FROM order_items oi
-           WHERE oi.order_id = $1 AND p.id = oi.product_id AND p.stock >= oi.quantity
-           RETURNING p.id`,
-          [id]
-        );
-        if (deductRes.rows.length !== itemsRes.rows[0].c) {
-          throw new AppError(
-            400,
-            "Cannot un-cancel order: one or more items do not have sufficient stock."
-          );
-        }
+        await adjustOrderStock(client, id, "deduct");
         stockRestored = false;
       }
 
@@ -3568,13 +3539,7 @@ app.patch(
       let finalRefundAmount = Number(refund_amount ?? orderReq.refund_amount ?? 0);
       if (status === "processed" || (status === "approved" && orderReq.request_type === "cancel")) {
         if (restore_stock && !orderReq.stock_restored) {
-          await client.query(
-            `UPDATE products p
-             SET stock = p.stock + oi.quantity, updated_at = NOW()
-             FROM order_items oi
-             WHERE oi.order_id = $1 AND p.id = oi.product_id`,
-            [orderReq.order_id]
-          );
+          await restoreOrderStockOnce(client, orderReq.order_id, orderReq.stock_restored);
           await client.query(
             `UPDATE orders SET stock_restored = TRUE, updated_at = NOW() WHERE id = $1`,
             [orderReq.order_id]
