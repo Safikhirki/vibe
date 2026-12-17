@@ -1,52 +1,56 @@
 # Independent Audit Report
 
-> This is an implementation/status audit, not a launch-readiness certification. It is not "launch-ready".
+> Status audit only. This is not a launch-readiness certification.
 
 ## Item status
 
 | Item | Status | Files/functions changed | Evidence |
 |---|---|---|---|
-| 1. Variant stock bug | Done | server/stock.js (adjustOrderStock, restoreOrderStockOnce); server/index.js customer/admin/refund stock paths; scripts/review-variant-stock.sql; server/stock.test.js | node --test server/stock.test.js: 2 passed. Independent audit found customer/admin/refund variant/base paths and deleted-variant skip behavior. |
-| 2. Docker and deployment | Partly done | Dockerfile; .dockerignore; docker-compose.yml; .gitignore; scripts/backup-db.sh; scripts/restore-db.sh; .env.example; README.md | sh -n scripts/backup-db.sh scripts/restore-db.sh passed. Docker command unavailable (`docker: not found`), so compose/build/healthcheck not run. |
-| 3. COD OTP | Done | server/cod-otp.js; server/index.js COD request/verify routes; server/migrations/006_cod_otp_limits.sql; server/cod-otp.test.js | node --test server/cod-otp.test.js server/stock.test.js: 5 passed; migrations suite 4 passed. |
-| 4. Payments | Partly done | server/payments.js; server/index.js payment gates/webhook/sandbox; src/pages/Storefront.jsx; server/payments.test.js | payments.test.js: 3 passed. Official gateway signatures could not be confirmed, so all three gateways are disabled and this is not a live gateway integration. Sandbox/gateway controls were code-reviewed. |
-| 5. Tests and CI | Partly done | package.json; eslint.config.js; server/api.test.js; .github/workflows/ci.yml | npm run lint passed; npm run test:migrations passed 4/4. npm test run: 14 passed, 0 failed, 11 skipped because vibe_pk_api_test does not exist and local vibe role cannot CREATE DATABASE (42501). No claim that API suite passed. |
-| 6. Small items | Done for audited scope | .env.example; server/index.js/cod-otp.js; ESLint/dead-code pass | ESLint passed. Env/test variables documented; no TODO/FIXME/HACK markers found in server/src in this pass. |
+| 1. Variant stock bug | Done (code-reviewed and tested) | server/stock.js; server/index.js stock paths; server/stock.test.js; scripts/review-variant-stock.sql | Independent code review: customer cancel, admin cancel/un-cancel and refund approval use variant-aware stock logic; deleted variants are skipped; stock.test.js 2 passed. |
+| 2. Docker and deployment | Partly done | Dockerfile; .dockerignore; docker-compose.yml; scripts/backup-db.sh; scripts/restore-db.sh | Shell syntax passed. Docker executable unavailable (`DOCKER_NOT_FOUND`), so Docker/Compose build and runtime healthcheck are not run. |
+| 3. COD OTP | Done (code-reviewed and tested) | server/cod-otp.js; server/index.js COD routes; 006_cod_otp_limits.sql; cod-otp.test.js | 3 COD unit tests passed in npm test; migration suite passed. dev_otp/logging are development-gated. |
+| 4. Payments | Partly done | server/payments.js; server/index.js payment gates/webhook/sandbox; Storefront.jsx; payments.test.js | 3 payment tests passed. Safepay, JazzCash and Easypaisa remain disabled because official current signatures could not be confirmed; not a live gateway integration. |
+| 5. Tests and CI | Done for local implementation scope; CI execution not run locally | server/api.test.js; package.json; eslint.config.js; .github/workflows/ci.yml | npm test 27/27 passed locally, including 13 API tests. ESLint server/src passed. CI workflow includes PostgreSQL, migrations, tests, lint, audit and build, but GitHub Actions execution was not run locally. |
+| 6. Small items/dead code | Done for audited scope | .env.example and lint/dead-code pass | Added usable throwaway DB variables and feature variables; no TODO/FIXME/HACK markers found in server/src; full lint passed. |
+| A/B/C repair work | Done | api.test.js, server/index.js, Storefront.jsx, env/CI/lint/package files | API test safety guard and bank-transfer gate passed; 27/27 npm test. |
 
-## Exact commands run and real summaries
+## Exact commands run and summaries
 
-- `npm run lint` — passed (ESLint server, exit 0).
-- `npm run build` — passed; Vite built 1944 modules successfully.
-- `npm run test:migrations` — passed 4/4 migration tests.
-- `npm test` — passed with explicit environment skips: 14 passed, 0 failed, 11 skipped. API tests skipped because the throwaway API database did not exist and the local PostgreSQL role lacked CREATEDB (42501).
-- `npm audit --omit=dev` — 0 vulnerabilities.
-- `sh -n scripts/backup-db.sh scripts/restore-db.sh` — passed syntax check.
-- `docker compose build` / Docker build — not run; Docker executable unavailable (`docker: not found`).
-- A migration run against a copy containing application data — not run as a separate audited copy in this pass. Existing migration suite covers fresh apply, idempotent rerun and 001+002 upgrade with seeded legacy review data.
+- `npm run lint` — passed: ESLint server and src, exit 0.
+- `npm test` — passed: 27 tests, 0 failed, 0 skipped.
+- `npm run build` — passed: Vite built 1944 modules successfully.
+- `npm run test:migrations` — passed: 4/4 migration tests.
+- `npm audit --omit=dev` — passed: 0 vulnerabilities.
+- `pg_dump vibe_pk | psql vibe_pk_audit_test` — created an existing-data copy audit database.
+- `PGDATABASE=vibe_pk_audit_test ... node server/migrate.js` — migration 006 applied successfully to the copy (copy already contained 001-005 according to schema_migrations).
+- `node --test server/api.test.js` / full `npm test` — passed locally 27/27.
+- `sh -n scripts/backup-db.sh scripts/restore-db.sh` — passed earlier in implementation; final audit did not rerun gpg/age/restore execution.
+- Docker command check — Docker not found; Docker build/compose runtime not run.
 
 ## What could not be verified
 
 - Docker/Compose build and runtime healthcheck.
-- Docker/Compose PostgreSQL non-root behavior and volume permissions.
-- Live backup encryption tools and restore execution (gpg/age/pg_restore environment-dependent).
-- Running throwaway PostgreSQL API suite in this environment due CREATEDB permission/database availability.
-- Real gateway merchant credentials and official Safepay/JazzCash/Easypaisa signature schemes.
-- A separate migration test against an existing copy populated with representative application data.
-- External email/SMS delivery and live payment/webhook behavior.
+- Docker image as non-root, Compose volume/permission behavior and encrypted backup tools.
+- Live Safepay/JazzCash/Easypaisa merchant credentials and official webhook signatures.
+- GitHub Actions execution in GitHub (workflow syntax/semantics not remotely executed).
+- External email/SMS and live gateway behavior.
+- Browser/E2E checkout, login and admin flows beyond API/build coverage.
+- Migration against a copy with representative 001-005 application data: copy migration run applied 006 successfully, but a full pre-migration content scenario was not independently fabricated.
 
 ## Decisions made
 
-- COD remains the only assumed live method; Safepay/JazzCash/Easypaisa are feature-gated and disabled because official current signature implementations could not be confirmed from repository context.
-- Online gateway methods are hidden by VITE_ENABLE_ONLINE_PAYMENTS and rejected server-side unless explicitly enabled and implemented.
-- Sandbox complete is development-only and additionally requires sandbox and online feature flags.
-- Deleted variants are not restored/deducted and never fall back to base product stock, avoiding incorrect base-stock changes.
-- API tests use throwaway databases and require a PostgreSQL role permitted to CREATE DATABASE in CI/local privileged setups.
+- Online gateways remain disabled until official reviewed signature implementations are available.
+- COD is the live/assumed path; Bank Transfer defaults disabled and is hidden/rejected unless explicitly enabled.
+- API tests require API_TEST_DATABASE to end in `_test` and differ from PGDATABASE; DROP SCHEMA is guarded.
+- Test suite failures are not converted to skips; npm test is non-zero on failures (the throwaway DB prerequisite is represented as a failing test if unavailable).
+- ESLint covers both server and src and passed; React hooks exhaustive-deps remains not plugin-enforced in this config rather than changing behavior.
 
 ## Open risks
 
-- `npm test` is green locally only because unavailable API tests are explicitly skipped; CI must provide a PostgreSQL superuser or CREATEDB role and an available Docker/PostgreSQL service.
-- Official gateway integrations remain disabled/not live.
-- Docker Compose PGPASSWORD and env_file/Compose interpolation require careful deployment `.env` handling.
-- Backup restore is destructive and decrypted temporary files need secure handling/cleanup review.
-- COD controls and API tests should be run under a real PostgreSQL superuser/CI service before release.
-- This report does not certify launch readiness.
+- Docker and Compose remain unverified in this environment.
+- Official gateway integrations are not live.
+- CI workflow has not been executed in GitHub Actions; PostgreSQL/CREATEDB behavior should be confirmed there.
+- Express-rate-limit deprecation warning remains.
+- API tests depend on local role/database privileges and CI superuser/CREATEDB support.
+- Full browser checkout/login/admin/cancel regressions are not comprehensively covered by this pass.
+- Report does not certify launch readiness.

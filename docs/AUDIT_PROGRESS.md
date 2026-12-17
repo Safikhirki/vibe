@@ -67,3 +67,9 @@ Repository-wide audit progress for numbered items. Items 1-6 and final self-audi
 - Status: done.
 - Added usable throwaway DB names to .env.example and kept feature/payment variables documented.
 - Dead-code/TODO/HACK scan found no repository TODO/FIXME/HACK markers in server/src.
+
+## Final independent audit
+- Status: audit pass completed; project not launch-ready.
+- Items 1-4 re-read independently against code rather than progress notes.
+- npm run lint passed; npm test passed 27/27; npm run build passed; migration suite 4/4 passed; npm audit 0 vulnerabilities.
+- Existing-data copy migration applied 006 successfully. Docker unavailable. Official gateways and live external providers not verified.
