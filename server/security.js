@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import * as Sentry from "@sentry/node";
 import helmet from "helmet";
-import rateLimit from "express-rate-limit";
+import { rateLimit } from "express-rate-limit";
 
 export class AppError extends Error {
   constructor(status, publicMessage) {
