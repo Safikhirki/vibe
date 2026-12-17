@@ -20,6 +20,8 @@ import {
   loadPromoRestrictions,
   recordOrderStatusEvent,
   loadOrderTimelines,
+  recalculateCustomerScore,
+  loadCustomerScoresMap,
   invalidateCatalogCache,
   formatProductRow,
   formatUserRow,
@@ -2093,6 +2095,11 @@ app.post(
         actorType: verifiedUser ? "customer" : "system",
         actorId: verifiedUser?.id || null,
       });
+      await recalculateCustomerScore(client, {
+        userId: verifiedUser?.id || null,
+        email: shippingSnapshot.email || "",
+        phone: shippingSnapshot.phone || "",
+      });
 
       // 3. Bulk-insert all order_items (saving purchase-time unit_price & variant_id) in ONE query
       const insertedItemsRes = await client.query(
@@ -2874,6 +2881,11 @@ app.post(
         note: reason || "Cancelled by customer",
         actorType: "customer",
         actorId: locked.user_id || null,
+      });
+      await recalculateCustomerScore(client, {
+        userId: locked.user_id || null,
+        email: locked.shipping_address?.email || "",
+        phone: locked.shipping_address?.phone || "",
       });
 
       await client.query("COMMIT");
@@ -3681,7 +3693,22 @@ app.get(
          ORDER BY o.id DESC`,
         params
       );
-      res.json({ orders: rows.map(formatOrderRow) });
+      const scoresMap = await loadCustomerScoresMap(pool);
+      res.json({
+        orders: rows.map((r) => {
+          const formatted = formatOrderRow(r);
+          const scoreRow =
+            (r.user_id && scoresMap.byKey.get(`user:${r.user_id}`)) ||
+            scoresMap.byEmail.get(String(formatted.email || "").toLowerCase()) ||
+            null;
+          return {
+            ...formatted,
+            trust_score: scoreRow ? Number(scoreRow.score) : 70,
+            risk_tier: scoreRow ? scoreRow.risk_tier : "neutral",
+            cod_blocked: scoreRow ? Boolean(scoreRow.cod_blocked) : false,
+          };
+        }),
+      });
     } catch (err) {
       sendRouteError(req, res, "admin_orders_list", err, "Failed to load orders.");
     }
@@ -3799,6 +3826,13 @@ app.patch(
           trackingNumber: nextTrackingNumber,
           actorType: "admin",
           actorId: req.user?.id || null,
+        });
+      }
+      if (prevStatus !== nextStatus) {
+        await recalculateCustomerScore(client, {
+          userId: order.user_id || null,
+          email: order.shipping_address?.email || "",
+          phone: order.shipping_address?.phone || "",
         });
       }
 
@@ -4170,15 +4204,39 @@ app.get(
          GROUP BY u.id
          ORDER BY total_spent DESC, u.id DESC`
       );
+      const scoresMap = await loadCustomerScoresMap(pool);
       res.json({
-        customers: rows.map((r) => ({
-          ...formatUserRow(r),
-          orders_count: r.orders_count,
-          total_spent: r.total_spent,
-        })),
+        customers: rows.map((r) => {
+          const scoreRow =
+            scoresMap.byKey.get(`user:${r.id}`) ||
+            scoresMap.byEmail.get(String(r.email || "").toLowerCase()) ||
+            null;
+          return {
+            ...formatUserRow(r),
+            orders_count: r.orders_count,
+            total_spent: r.total_spent,
+            trust_score: scoreRow ? Number(scoreRow.score) : 70,
+            risk_tier: scoreRow ? scoreRow.risk_tier : "neutral",
+            cod_blocked: scoreRow ? Boolean(scoreRow.cod_blocked) : false,
+          };
+        }),
       });
     } catch (err) {
       sendRouteError(req, res, "admin_customers_list", err, "Failed to load customers.");
+    }
+  }
+);
+
+app.get(
+  "/api/admin/customer-scores",
+  requireAdmin,
+  validate({ query: emptyQuerySchema }),
+  async (req, res) => {
+    try {
+      const scoresMap = await loadCustomerScoresMap(pool);
+      res.json({ scores: scoresMap.rows });
+    } catch (err) {
+      sendRouteError(req, res, "admin_customer_scores", err, "Failed to load customer scores.");
     }
   }
 );

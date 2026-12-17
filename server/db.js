@@ -1,3 +1,4 @@
+import { computeCustomerScore, buildCustomerKey } from "./customer-score.js";
 import "./env.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -1382,6 +1383,95 @@ export async function loadOrderTimelines(db, orderIds) {
     map.set(r.order_id, list);
   }
   return map;
+}
+
+
+
+export async function recalculateCustomerScore(
+  clientOrPool,
+  { userId = null, email = "", phone = "" } = {}
+) {
+  const emailLower = String(email || "").trim().toLowerCase();
+  const phoneNorm = String(phone || "").replace(/[^0-9]/g, "");
+  const customerKey = buildCustomerKey({ userId, email: emailLower, phoneNorm });
+  if (!customerKey) return null;
+
+  const { rows } = await clientOrPool.query(
+    `SELECT
+       COUNT(*)::int AS total_orders,
+       COUNT(*) FILTER (WHERE o.status = 'delivered')::int AS delivered_orders,
+       COUNT(*) FILTER (WHERE o.status = 'cancelled')::int AS cancelled_orders,
+       COUNT(*) FILTER (
+         WHERE o.status = 'cancelled'
+           AND COALESCE(pay.method, 'cod') = 'cod'
+           AND LOWER(COALESCE(o.cancel_reason, '')) LIKE '%refus%'
+       )::int AS cod_refusals
+     FROM orders o
+     LEFT JOIN payments pay ON pay.order_id = o.id
+     WHERE ($1::int IS NOT NULL AND o.user_id = $1)
+        OR ($2 <> '' AND LOWER(COALESCE(o.shipping_address->>'email', '')) = $2)
+        OR ($3 <> '' AND REGEXP_REPLACE(COALESCE(o.shipping_address->>'phone', ''), '[^0-9]', '', 'g') = $3)`,
+    [userId || null, emailLower, phoneNorm]
+  );
+
+  const stats = rows[0] || {};
+  const computed = computeCustomerScore({
+    totalOrders: stats.total_orders,
+    deliveredOrders: stats.delivered_orders,
+    cancelledOrders: stats.cancelled_orders,
+    codRefusals: stats.cod_refusals,
+  });
+
+  const up = await clientOrPool.query(
+    `INSERT INTO customer_scores (
+       customer_key, user_id, email_lower, phone_norm,
+       total_orders, delivered_orders, cancelled_orders, cod_refusals,
+       score, risk_tier, cod_blocked, updated_at
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW())
+     ON CONFLICT (customer_key) DO UPDATE SET
+       user_id = COALESCE(EXCLUDED.user_id, customer_scores.user_id),
+       email_lower = CASE WHEN EXCLUDED.email_lower <> '' THEN EXCLUDED.email_lower ELSE customer_scores.email_lower END,
+       phone_norm = CASE WHEN EXCLUDED.phone_norm <> '' THEN EXCLUDED.phone_norm ELSE customer_scores.phone_norm END,
+       total_orders = EXCLUDED.total_orders,
+       delivered_orders = EXCLUDED.delivered_orders,
+       cancelled_orders = EXCLUDED.cancelled_orders,
+       cod_refusals = EXCLUDED.cod_refusals,
+       score = EXCLUDED.score,
+       risk_tier = EXCLUDED.risk_tier,
+       cod_blocked = EXCLUDED.cod_blocked,
+       updated_at = NOW()
+     RETURNING *`,
+    [
+      customerKey,
+      userId || null,
+      emailLower,
+      phoneNorm,
+      computed.total_orders,
+      computed.delivered_orders,
+      computed.cancelled_orders,
+      computed.cod_refusals,
+      computed.score,
+      computed.risk_tier,
+      computed.cod_blocked,
+    ]
+  );
+  return up.rows[0] || null;
+}
+
+export async function loadCustomerScoresMap(db) {
+  const { rows } = await db.query(
+    `SELECT customer_key, user_id, email_lower, phone_norm,
+            total_orders, delivered_orders, cancelled_orders, cod_refusals,
+            score, risk_tier, cod_blocked, updated_at
+     FROM customer_scores`
+  );
+  const byKey = new Map();
+  const byEmail = new Map();
+  for (const r of rows) {
+    byKey.set(r.customer_key, r);
+    if (r.email_lower) byEmail.set(r.email_lower, r);
+  }
+  return { byKey, byEmail, rows };
 }
 
 export async function initDatabase() {

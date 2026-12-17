@@ -59,6 +59,13 @@ function formatAuditDiff(changes) {
   return entries;
 }
 
+function trustBadgeClass(tier) {
+  if (tier === "trusted") return "bg-emerald-100 text-emerald-800";
+  if (tier === "high_risk") return "bg-rose-100 text-rose-700";
+  if (tier === "watch") return "bg-amber-100 text-amber-800";
+  return "bg-[#f3eef8] text-[#5c5663]";
+}
+
 export function AdminDashboard() {
   const {
     user,
@@ -1059,6 +1066,17 @@ export function AdminDashboard() {
                             <span className="rounded bg-[#f8f4fc] px-2 py-0.5 text-[11px] font-semibold text-[#68636e]">
                               {o.city}
                             </span>
+                            {o.trust_score !== undefined && (
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold uppercase ${trustBadgeClass(
+                                  o.risk_tier
+                                )}`}
+                                title="Customer Trust Score"
+                              >
+                                Score {o.trust_score}
+                                {o.cod_blocked ? " · COD BLOCK" : ""}
+                              </span>
+                            )}
                           </div>
                           <p className="mt-1 text-xs text-[#777]">
                             {o.created_at} · {o.phone} · {o.email}
@@ -1675,6 +1693,15 @@ export function AdminDashboard() {
                         {c.role === "admin" && (
                           <span className="ml-2 rounded bg-ink px-1.5 py-0.5 text-[9px] font-extrabold text-lime">
                             ADMIN
+                          </span>
+                        )}
+                        {c.trust_score !== undefined && c.role !== "admin" && (
+                          <span
+                            className={`ml-2 rounded-full px-2 py-0.5 text-[9px] font-extrabold uppercase ${trustBadgeClass(
+                              c.risk_tier
+                            )}`}
+                          >
+                            {c.trust_score} · {String(c.risk_tier || "neutral").replace("_", " ")}
                           </span>
                         )}
                         <p className="text-[#777]">
