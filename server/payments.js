@@ -398,7 +398,7 @@ export async function createGatewayCheckoutSession({ order, method }) {
       pp_TxnDateTime: formatKarachiTimestamp(now),
       pp_TxnExpiryDateTime: formatKarachiTimestamp(expiry),
       pp_BillReference: String(order.order_number).replace(/[^A-Za-z0-9]/g, "").slice(0, 20),
-      pp_Description: `VIBE.pk order ${order.order_number}`.slice(0, 200),
+      pp_Description: `Vibe It order ${order.order_number}`.slice(0, 200),
       pp_ReturnURL: redirectUrl,
     };
 

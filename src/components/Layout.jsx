@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import { BrandLogo } from "./BrandLogo";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import {
+  Bell,
   Heart,
   ShoppingBag,
   User,
@@ -73,6 +75,63 @@ export function ToastBanner() {
 
 export function Header() {
   const { cart, wishlist, user, products, logout } = useStore();
+  const [notificationsList, setNotificationsList] = useState([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [markingAll, setMarkingAll] = useState(false);
+
+  const loadNotifications = async () => {
+    try {
+      const data = await apiFetch("/api/notifications");
+      setNotificationsList(Array.isArray(data?.notifications) ? data.notifications : []);
+      setUnreadCount(Number(data?.unread_count || 0));
+    } catch {
+      // silent background polling
+    }
+  };
+
+  useEffect(() => {
+    loadNotifications();
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") loadNotifications();
+    }, 30000);
+    return () => clearInterval(timer);
+  }, [user?.id]);
+
+  const handleOpenNotification = async (n) => {
+    setOpenMenu(null);
+    if (user && !n.is_read) {
+      try {
+        await apiFetch(`/api/notifications/${n.id}/read`, { method: "POST" });
+        setNotificationsList((prev) =>
+          prev.map((item) => (item.id === n.id ? { ...item, is_read: true } : item))
+        );
+        setUnreadCount((c) => Math.max(0, c - 1));
+      } catch {
+        // ignore read error on navigation
+      }
+    }
+    if (n.link_url) {
+      if (/^https?:\/\//i.test(n.link_url)) {
+        window.open(n.link_url, "_blank", "noopener,noreferrer");
+      } else {
+        navigate(n.link_url);
+      }
+    }
+  };
+
+  const handleMarkAllRead = async () => {
+    if (!user) return;
+    setMarkingAll(true);
+    try {
+      await apiFetch("/api/notifications/read-all", { method: "POST" });
+      setNotificationsList((prev) => prev.map((item) => ({ ...item, is_read: true })));
+      setUnreadCount(0);
+    } catch {
+      // ignore
+    } finally {
+      setMarkingAll(false);
+    }
+  };
   const [pastHero, setPastHero] = useState(false);
   const [searchText, setSearchText] = useState("");
   const [typedPlaceholder, setTypedPlaceholder] = useState("");
@@ -274,7 +333,7 @@ export function Header() {
                     : "translate-y-0 scale-100 opacity-100"
                 }`}
               >
-                vibe<span className={lightLogo ? "text-lime" : "text-indigo"}>.</span>
+                <BrandLogo variant={lightLogo ? "white" : "color"} className="h-8 w-auto sm:h-9" />
               </Link>
 
               <form
@@ -367,6 +426,29 @@ export function Header() {
               className="relative flex items-center gap-0.5 rounded-full border border-black/5 bg-white p-1 text-ink shadow-[0_8px_24px_rgba(10,10,10,0.12)]"
               onMouseLeave={hideMenu}
             >
+              <div onMouseEnter={() => { showMenu("notifications"); loadNotifications(); }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (openMenu === "notifications") setOpenMenu(null);
+                    else { showMenu("notifications"); loadNotifications(); }
+                  }}
+                  className={`relative grid h-9 w-9 place-items-center rounded-full transition duration-150 active:scale-95 ${
+                    openMenu === "notifications"
+                      ? "bg-[#f3ebff] text-vibe"
+                      : "hover:bg-[#f3ebff] hover:text-vibe"
+                  }`}
+                  aria-label="Notifications"
+                >
+                  <Bell size={18} />
+                  {unreadCount > 0 && (
+                    <b className="absolute right-0 top-0 grid h-4 min-w-[16px] place-items-center rounded-full bg-vibe px-1 text-[9px] font-extrabold text-white shadow-sm">
+                      {unreadCount > 99 ? "99+" : unreadCount}
+                    </b>
+                  )}
+                </button>
+              </div>
+
               <div onMouseEnter={() => showMenu("wishlist")}>
                 <Link
                   to="/wishlist"
@@ -435,6 +517,79 @@ export function Header() {
                   onMouseEnter={() => showMenu(openMenu)}
                   className="absolute right-0 top-full z-50 pt-2.5"
                 >
+                  {openMenu === "notifications" && (
+                    <div className="relative flex w-[320px] flex-col overflow-hidden rounded-2xl border border-[#e8e1ee] bg-white text-ink shadow-[0_18px_40px_rgba(10,10,10,0.16)] sm:w-[360px]">
+                      <div className="flex items-center justify-between border-b border-[#f0eaf5] px-4 py-3">
+                        <b className="text-xs font-extrabold">Notifications</b>
+                        <span className="rounded-full bg-[#f3ebff] px-2 py-0.5 text-[10px] font-bold text-vibe">
+                          {unreadCount} new
+                        </span>
+                      </div>
+                      <div className="max-h-[340px] divide-y divide-[#f3edf8] overflow-y-auto">
+                        {notificationsList.length === 0 ? (
+                          <p className="px-4 py-8 text-center text-xs text-[#777]">
+                            No notifications yet.
+                          </p>
+                        ) : (
+                          notificationsList.map((n) => (
+                            <button
+                              key={n.id}
+                              type="button"
+                              onClick={() => handleOpenNotification(n)}
+                              className={`flex w-full items-start gap-3 px-4 py-3 text-left transition hover:bg-[#faf7fd] ${
+                                !n.is_read ? "bg-[#f6f0ff]/70" : "bg-white"
+                              }`}
+                            >
+                              {n.image_url ? (
+                                <img
+                                  src={n.image_url}
+                                  alt=""
+                                  className="h-11 w-11 shrink-0 rounded-xl border border-[#eee8f3] object-cover"
+                                />
+                              ) : (
+                                <div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-[#f3ebff] text-vibe">
+                                  <Bell size={16} />
+                                </div>
+                              )}
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-start justify-between gap-2">
+                                  <p className="line-clamp-1 text-xs font-extrabold text-ink">
+                                    {n.title}
+                                  </p>
+                                  {!n.is_read && (
+                                    <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-vibe" />
+                                  )}
+                                </div>
+                                {n.body && (
+                                  <p className="mt-0.5 line-clamp-2 text-[11px] leading-4 text-[#68636e]">
+                                    {n.body}
+                                  </p>
+                                )}
+                                <p className="mt-1 text-[10px] font-medium text-[#999]">
+                                  {n.type === "question_reply" ? "Q&A Reply" : "Announcement"} ·{" "}
+                                  {new Date(n.created_at).toLocaleDateString("en-PK", {
+                                    day: "numeric",
+                                    month: "short",
+                                  })}
+                                </p>
+                              </div>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                      {user && unreadCount > 0 && (
+                        <button
+                          type="button"
+                          disabled={markingAll}
+                          onClick={handleMarkAllRead}
+                          className="border-t border-[#f0eaf5] bg-[#fbf9fd] px-4 py-2.5 text-center text-[11px] font-extrabold text-vibe transition hover:bg-[#f3ebff] disabled:opacity-60"
+                        >
+                          {markingAll ? "Marking..." : "Mark all as read"}
+                        </button>
+                      )}
+                    </div>
+                  )}
+
                   {openMenu === "wishlist" && (
                     <div className="relative w-[300px] overflow-hidden rounded-2xl border border-[#e8e1ee] bg-white p-3.5 text-ink shadow-[0_18px_40px_rgba(10,10,10,0.16)] sm:w-[340px]">
                       <div className="mb-3 flex items-center justify-between">
@@ -694,7 +849,7 @@ export function Footer() {
       <div className="mx-auto grid max-w-[1200px] gap-10 px-5 py-14 sm:grid-cols-2 lg:grid-cols-4">
         <div>
           <Link to="/" className="font-display text-4xl font-extrabold tracking-[-3px]">
-            vibe<span className="text-lime">.</span>
+            <BrandLogo variant="white" className="h-9 w-auto" />
           </Link>
           <p className="mt-4 max-w-xs text-sm leading-7 text-[#bdb5c7]">
             Everyday things. Extraordinary vibes. Little upgrades for the way you live across Pakistan.
@@ -727,8 +882,8 @@ export function Footer() {
             <Link to="/admin" className="hover:text-lime">
               Admin portal
             </Link>
-            <a href="mailto:hello@vibe.pk" className="hover:text-white">
-              hello@vibe.pk
+            <a href="mailto:hello@vibeit.pk" className="hover:text-white">
+              hello@vibeit.pk
             </a>
           </div>
         </div>
@@ -758,7 +913,7 @@ export function Footer() {
       </div>
 
       <div className="border-t border-white/10 py-5 text-center text-xs text-[#aaa]">
-        © 2026 VIBE.pk. All vibes reserved. <span className="mx-2">·</span> Nationwide Delivery Across Pakistan
+        © 2026 Vibe It. All vibes reserved. <span className="mx-2">·</span> Nationwide Delivery Across Pakistan
         <div className="mt-3 flex flex-wrap justify-center gap-4">
           <Link to="/privacy" className="hover:text-white">Privacy Policy</Link>
           <Link to="/terms" className="hover:text-white">Terms</Link>

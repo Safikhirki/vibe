@@ -138,7 +138,7 @@ export function decryptTotpSecret(storedPayload, masterSecret) {
   return decrypted.toString("utf8");
 }
 
-export function buildOtpAuthUri({ secret, email, issuer = "VIBE.pk" }) {
+export function buildOtpAuthUri({ secret, email, issuer = "Vibe It" }) {
   const safeIssuer = encodeURIComponent(issuer);
   const safeLabel = encodeURIComponent(`${issuer}:${email}`);
   return `otpauth://totp/${safeLabel}?secret=${encodeURIComponent(secret)}&issuer=${safeIssuer}&algorithm=SHA1&digits=6&period=30`;

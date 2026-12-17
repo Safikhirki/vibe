@@ -101,8 +101,8 @@ export function InvoicePage() {
       <div className="rounded-2xl border border-[#e8e1ee] bg-white p-8 shadow-sm print:border-none print:p-0 print:shadow-none">
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#eee8f3] pb-6">
           <div>
-            <p className="font-display text-3xl font-extrabold text-vibe">vibe.</p>
-            <p className="mt-1 text-xs text-[#68636e]">VIBE.pk Retail · hello@vibe.pk</p>
+            <img src="/brand/logo-color.png" alt="Vibe It" className="h-9 w-auto object-contain" />
+            <p className="mt-1 text-xs text-[#68636e]">Vibe It Retail · hello@vibeit.pk</p>
           </div>
           <div className="text-right text-xs">
             <p className="text-[11px] font-extrabold tracking-widest text-[#888]">
@@ -210,7 +210,7 @@ export function InvoicePage() {
         </div>
 
         <p className="mt-10 border-t border-[#eee8f3] pt-4 text-center text-[11px] text-[#888]">
-          Thank you for shopping with VIBE.pk — computer-generated invoice.
+          Thank you for shopping with Vibe It — computer-generated invoice.
         </p>
       </div>
     </main>

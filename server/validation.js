@@ -526,6 +526,9 @@ export const createProductBodySchema = z
       .default("bg-[#F1E7FF]"),
     featured: booleanOrBitSchema.optional().default(false),
     active: booleanOrBitSchema.optional().default(true),
+    meta_title: z.string().trim().max(160, "Meta title cannot exceed 160 characters.").optional().default(""),
+    meta_description: z.string().trim().max(320, "Meta description cannot exceed 320 characters.").optional().default(""),
+    meta_keywords: z.string().trim().max(400, "Meta keywords cannot exceed 400 characters.").optional().default(""),
   })
   .strict();
 
@@ -596,6 +599,9 @@ export const updateProductBodySchema = z
       .optional(),
     featured: booleanOrBitSchema.optional(),
     active: booleanOrBitSchema.optional(),
+    meta_title: z.string().trim().max(160, "Meta title cannot exceed 160 characters.").optional(),
+    meta_description: z.string().trim().max(320, "Meta description cannot exceed 320 characters.").optional(),
+    meta_keywords: z.string().trim().max(400, "Meta keywords cannot exceed 400 characters.").optional(),
   })
   .strict();
 

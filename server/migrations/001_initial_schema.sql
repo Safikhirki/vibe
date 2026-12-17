@@ -1,4 +1,4 @@
--- Migration 001: Core Normalized E-Commerce Schema for VIBE.pk
+-- Migration 001: Core Normalized E-Commerce Schema for Vibe It
 -- Tables: users, categories, products, orders, order_items, payments
 -- Money stored strictly as INTEGER (PKR), never float.
 -- JSONB reserved strictly for flexible product attributes and address/item snapshots.

@@ -1,6 +1,6 @@
-# VIBE.pk — Full-Stack E-Commerce Storefront & Admin Dashboard
+# Vibe It — Full-Stack E-Commerce Storefront & Admin Dashboard
 
-A full-stack React + Tailwind CSS v4 + Express + **PostgreSQL** e-commerce platform built for **VIBE.pk**.
+A full-stack React + Tailwind CSS v4 + Express + **PostgreSQL** e-commerce platform built for **Vibe It**.
 
 ## Architecture & Database Design
 

@@ -10,7 +10,7 @@ function getAppBaseUrl() {
 }
 
 function getEmailFrom() {
-  return String(process.env.EMAIL_FROM || "VIBE.pk <no-reply@vibe.pk>").trim();
+  return String(process.env.EMAIL_FROM || "Vibe It <no-reply@vibeit.pk>").trim();
 }
 
 function getSmtpTransporter() {
@@ -108,13 +108,13 @@ export async function sendVerificationEmail({ to, name, token }) {
   const firstName = String(name || "there").split(" ")[0];
   const safeName = escapeHtml(firstName);
 
-  const subject = "Verify your VIBE.pk email address";
-  const text = `Hi ${firstName},\n\nWelcome to VIBE.pk! Please verify your email address by opening the link below (valid for 24 hours):\n\n${verifyUrl}\n\nIf you did not create this account, you can safely ignore this email.`;
+  const subject = "Verify your Vibe It email address";
+  const text = `Hi ${firstName},\n\nWelcome to Vibe It! Please verify your email address by opening the link below (valid for 24 hours):\n\n${verifyUrl}\n\nIf you did not create this account, you can safely ignore this email.`;
   const html = `
     <div style="font-family:Inter,Arial,sans-serif;max-width:520px;margin:0 auto;padding:24px;color:#140e1c;">
       <h2 style="color:#8A2BE2;margin:0 0 12px;">vibe.</h2>
       <p>Hi ${safeName},</p>
-      <p>Welcome to <strong>VIBE.pk</strong>! Verify your email address to secure your account and link your order history:</p>
+      <p>Welcome to <strong>Vibe It</strong>! Verify your email address to secure your account and link your order history:</p>
       <p style="margin:24px 0;">
         <a href="${verifyUrl}" style="background:#8A2BE2;color:#ffffff;text-decoration:none;padding:12px 20px;border-radius:10px;font-weight:700;display:inline-block;">
           Verify Email Address
@@ -148,8 +148,8 @@ export async function sendOrderConfirmationEmail({ to, order }) {
     )
     .join("");
 
-  const subject = `Order Confirmed: ${order.order_number} — VIBE.pk`;
-  const text = `Hi ${order.first_name || "there"},\n\nThank you for shopping with VIBE.pk! Your order ${order.order_number} has been received.\nTotal: ${formatPkr(
+  const subject = `Order Confirmed: ${order.order_number} — Vibe It`;
+  const text = `Hi ${order.first_name || "there"},\n\nThank you for shopping with Vibe It! Your order ${order.order_number} has been received.\nTotal: ${formatPkr(
     order.total
   )}\nPayment method: ${String(order.payment_method || "cod").toUpperCase()}\n\nTrack your order anytime at ${trackUrl}.`;
 
@@ -199,8 +199,8 @@ export async function sendOrderStatusEmail({ to, order, nextStatus, note }) {
         }</p>`
       : "";
 
-  const subject = `Order ${order.order_number} is now ${statusLabel} — VIBE.pk`;
-  const text = `Hi ${order.first_name || "there"},\n\nYour VIBE.pk order ${order.order_number} status has been updated to: ${statusLabel}.${
+  const subject = `Order ${order.order_number} is now ${statusLabel} — Vibe It`;
+  const text = `Hi ${order.first_name || "there"},\n\nYour Vibe It order ${order.order_number} status has been updated to: ${statusLabel}.${
     order.tracking_number
       ? `\nCourier: ${order.courier_name || "Courier"} | Tracking #: ${order.tracking_number}`
       : ""
@@ -249,13 +249,13 @@ export async function sendPasswordResetEmail({ to, name, token }) {
   const firstName = String(name || "there").split(" ")[0];
   const safeName = escapeHtml(firstName);
 
-  const subject = "Reset your VIBE.pk password";
-  const text = `Hi ${firstName},\n\nWe received a request to reset your VIBE.pk password. Open the link below within 30 minutes to set a new password:\n\n${resetUrl}\n\nIf you did not request a password reset, no changes have been made to your account.`;
+  const subject = "Reset your Vibe It password";
+  const text = `Hi ${firstName},\n\nWe received a request to reset your Vibe It password. Open the link below within 30 minutes to set a new password:\n\n${resetUrl}\n\nIf you did not request a password reset, no changes have been made to your account.`;
   const html = `
     <div style="font-family:Inter,Arial,sans-serif;max-width:520px;margin:0 auto;padding:24px;color:#140e1c;">
       <h2 style="color:#8A2BE2;margin:0 0 12px;">vibe.</h2>
       <p>Hi ${safeName},</p>
-      <p>We received a request to reset your <strong>VIBE.pk</strong> password. Click below within 30 minutes to choose a new password:</p>
+      <p>We received a request to reset your <strong>Vibe It</strong> password. Click below within 30 minutes to choose a new password:</p>
       <p style="margin:24px 0;">
         <a href="${resetUrl}" style="background:#140e1c;color:#CCFF00;text-decoration:none;padding:12px 20px;border-radius:10px;font-weight:700;display:inline-block;">
           Reset Password
@@ -272,15 +272,15 @@ export async function sendBackInStockEmail({ to, product, variantLabel = "" }) {
   if (!to || !product) return null;
   const prodUrl = `${getAppBaseUrl()}/product/${product.id}`;
   const title = variantLabel ? `${product.name} (${variantLabel})` : product.name;
-  const subject = `Back in Stock: ${title} — VIBE.pk`;
-  const text = `Good news! "${title}" is back in stock on VIBE.pk at Rs. ${Number(
+  const subject = `Back in Stock: ${title} — Vibe It`;
+  const text = `Good news! "${title}" is back in stock on Vibe It at Rs. ${Number(
     product.price || 0
   ).toLocaleString("en-PK")}.\n\nShop now: ${prodUrl}`;
   const html = `
     <div style="font-family:Inter,Arial,sans-serif;max-width:520px;margin:0 auto;padding:24px;color:#140e1c;">
       <h2 style="color:#8A2BE2;margin:0 0 12px;">vibe.</h2>
       <h3 style="margin:0 0 10px;">Back in Stock!</h3>
-      <p><strong>${escapeHtml(title)}</strong> is available again on VIBE.pk.</p>
+      <p><strong>${escapeHtml(title)}</strong> is available again on Vibe It.</p>
       <p style="margin:20px 0;">
         <a href="${prodUrl}" style="background:#8A2BE2;color:#ffffff;text-decoration:none;padding:12px 20px;border-radius:10px;font-weight:700;display:inline-block;">
           Shop Now

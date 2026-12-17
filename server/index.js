@@ -24,6 +24,8 @@ import {
   recalculateCustomerScore,
   loadCustomerScoresMap,
   invalidateCatalogCache,
+  getCachedEndpoint,
+  setCachedEndpoint,
   formatProductRow,
   formatUserRow,
   formatOrderRow,
@@ -1176,8 +1178,12 @@ app.get(
   validate({ query: emptyQuerySchema }),
   async (req, res) => {
     try {
+      const cached = getCachedEndpoint("categories");
+      if (cached) return res.json(cached);
       const { rows } = await pool.query("SELECT * FROM categories ORDER BY id ASC");
-      res.json({ categories: rows });
+      const payload = { categories: rows };
+      setCachedEndpoint("categories", payload);
+      res.json(payload);
     } catch (err) {
       sendRouteError(req, res, "categories_list", err, "Failed to load categories.");
     }
@@ -2437,7 +2443,7 @@ app.post(
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               phone: phoneNorm,
-              message: `Your VIBE.pk COD verification code is ${otp}. Valid for 10 minutes.`,
+              message: `Your Vibe It COD verification code is ${otp}. Valid for 10 minutes.`,
             }),
           });
         } catch (smsErr) {
@@ -3019,8 +3025,8 @@ app.get(
       res.json({
         invoice: {
           ...formatOrderRow(access.row),
-          store_name: "VIBE.pk",
-          store_email: "hello@vibe.pk",
+          store_name: "Vibe It",
+          store_email: "hello@vibeit.pk",
           currency: "PKR",
         },
       });
@@ -3339,8 +3345,9 @@ app.post(
 
       const { rows } = await pool.query(
         `INSERT INTO products (
-           category_id, sku, name, description, price, compare_at_price, stock, status, attributes
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
+           category_id, sku, name, description, price, compare_at_price, stock, status, attributes,
+           meta_title, meta_description, meta_keywords
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12)
          RETURNING *`,
         [
           categoryId,
@@ -3352,6 +3359,9 @@ app.post(
           stock,
           status,
           JSON.stringify(attributes),
+          String(b.meta_title || "").trim(),
+          String(b.meta_description || "").trim(),
+          String(b.meta_keywords || "").trim(),
         ]
       );
 
@@ -3421,6 +3431,9 @@ app.put(
       const nextSku = String(b.sku ?? existing.sku).trim().toUpperCase();
       const nextName = String(b.name ?? existing.name).trim();
       const nextDesc = String(b.description ?? existing.description).trim();
+      const nextMetaTitle = String(b.meta_title ?? existing.meta_title ?? "").trim();
+      const nextMetaDesc = String(b.meta_description ?? existing.meta_description ?? "").trim();
+      const nextMetaKeywords = String(b.meta_keywords ?? existing.meta_keywords ?? "").trim();
 
       const nextAttrs = {
         ...prevAttrs,
@@ -3443,8 +3456,11 @@ app.put(
              stock = $7,
              status = $8,
              attributes = $9::jsonb,
+             meta_title = $10,
+             meta_description = $11,
+             meta_keywords = $12,
              updated_at = NOW()
-         WHERE id = $10
+         WHERE id = $13
          RETURNING *`,
         [
           categoryId,
@@ -3456,6 +3472,9 @@ app.put(
           stock,
           status,
           JSON.stringify(nextAttrs),
+          nextMetaTitle,
+          nextMetaDesc,
+          nextMetaKeywords,
           id,
         ]
       );
@@ -4875,26 +4894,39 @@ app.get(
   async (req, res) => {
     try {
       const { rows } = await pool.query(
-        `SELECT q.id, q.product_id, p.name AS product_name, q.asker_name,
-                q.question, q.answer, q.answered_at, q.status, q.created_at
+        `SELECT q.id, q.product_id, q.user_id,
+                p.name AS product_name, p.sku AS product_sku, p.attributes AS product_attrs,
+                (SELECT url FROM product_images pi WHERE pi.product_id = p.id ORDER BY pi.sort_order ASC, pi.id ASC LIMIT 1) AS product_image_url,
+                u.email AS asker_email, u.name AS registered_name,
+                q.asker_name, q.question, q.answer, q.answered_at, q.status, q.created_at
          FROM product_questions q
          JOIN products p ON p.id = q.product_id
+         LEFT JOIN users u ON u.id = q.user_id
          ORDER BY (q.answer IS NULL OR TRIM(q.answer) = '') DESC,
                   q.created_at DESC, q.id DESC
          LIMIT 500`
       );
       res.json({
-        questions: rows.map((q) => ({
-          id: q.id,
-          product_id: q.product_id,
-          product_name: q.product_name,
-          asker_name: q.asker_name,
-          question: q.question,
-          answer: q.answer || "",
-          answered_at: q.answered_at ? new Date(q.answered_at).toISOString().slice(0, 10) : null,
-          status: q.status,
-          created_at: new Date(q.created_at).toISOString().slice(0, 10),
-        })),
+        questions: rows.map((q) => {
+          const attrs = q.product_attrs || {};
+          return {
+            id: q.id,
+            product_id: q.product_id,
+            product_name: q.product_name,
+            product_sku: q.product_sku || "",
+            product_image_url: q.product_image_url || attrs.image_url || "",
+            product_emoji: attrs.emoji || "✨",
+            product_color: attrs.color || "bg-[#F1E7FF]",
+            is_registered: Boolean(q.user_id),
+            asker_name: q.registered_name || q.asker_name,
+            asker_email: q.asker_email || "",
+            question: q.question,
+            answer: q.answer || "",
+            answered_at: q.answered_at ? new Date(q.answered_at).toISOString().slice(0, 10) : null,
+            status: q.status,
+            created_at: new Date(q.created_at).toISOString().slice(0, 10),
+          };
+        }),
       });
     } catch (err) {
       sendRouteError(req, res, "admin_questions_list", err, "Failed to load questions.");
@@ -4948,6 +4980,33 @@ app.patch(
         changes: { status: nextStatus, answered: hasAnswer },
       });
 
+      if (hasAnswer && prev.user_id) {
+        const prodRes = await pool.query(
+          "SELECT id, name, attributes FROM products WHERE id = $1",
+          [prev.product_id]
+        );
+        const prod = prodRes.rows[0];
+        const slug = seoSlugify(prod?.name || "product") || "product";
+        const imgUrl =
+          prod?.attributes && typeof prod.attributes === "object"
+            ? String(prod.attributes.image_url || "").trim()
+            : "";
+        const linkUrl = `/product/${slug}-${prev.product_id}#question-${id}`;
+        const title = `Vibe It replied on ${prod?.name || "a product"}`.slice(0, 180);
+        const body = nextAnswer.slice(0, 1000);
+        await pool.query(
+          `INSERT INTO notifications (
+             user_id, type, title, body, image_url, link_url, entity_type, entity_id, created_by
+           ) VALUES ($1, 'question_reply', $2, $3, $4, $5, 'question', $6, $7)
+           ON CONFLICT (entity_type, entity_id, user_id)
+           WHERE type = 'question_reply' AND user_id IS NOT NULL
+           DO UPDATE SET title = EXCLUDED.title, body = EXCLUDED.body, image_url = EXCLUDED.image_url,
+                         link_url = EXCLUDED.link_url, created_at = NOW()`,
+          [prev.user_id, title, body, imgUrl, linkUrl, String(id), req.user.id]
+        );
+        invalidateNotifCache(prev.user_id);
+      }
+
       res.json({ question: rows[0] });
     } catch (err) {
       sendRouteError(req, res, "admin_question_update", err, "Could not update question.");
@@ -4962,7 +5021,7 @@ app.delete(
   async (req, res) => {
     try {
       const { id } = req.validated.params;
-      const del = await pool.query("DELETE FROM product_questions WHERE id = $1 RETURNING id, product_id", [id]);
+      const del = await pool.query("DELETE FROM product_questions WHERE id = $1 RETURNING id, product_id, user_id", [id]);
       if (!del.rows.length) {
         return res.status(404).json({ error: "Question not found." });
       }
@@ -4975,6 +5034,11 @@ app.delete(
         summary: `Deleted question #${id}`,
         changes: { id },
       });
+      await pool.query(
+        "DELETE FROM notifications WHERE entity_type = 'question' AND entity_id = $1",
+        [String(id)]
+      );
+      if (del.rows[0].user_id) invalidateNotifCache(del.rows[0].user_id);
       res.json({ ok: true });
     } catch (err) {
       sendRouteError(req, res, "admin_question_delete", err, "Could not delete question.");
@@ -5119,8 +5183,12 @@ app.get(
   validate({ query: emptyQuerySchema }),
   async (req, res) => {
     try {
+      const cached = getCachedEndpoint("buckets");
+      if (cached) return res.json(cached);
       const buckets = await loadHydratedBuckets(pool, { onlyActive: true });
-      res.json({ buckets });
+      const payload = { buckets };
+      setCachedEndpoint("buckets", payload);
+      res.json(payload);
     } catch (err) {
       sendRouteError(req, res, "buckets_list", err, "Failed to load bundle buckets.");
     }
@@ -5176,6 +5244,7 @@ app.post(
         changes: { name: d.name, bundle_price: d.bundle_price, item_count: d.items.length },
       });
       await client.query("COMMIT");
+      invalidateCatalogCache();
       const [created] = await loadHydratedBuckets(pool, { ids: [bucketId] });
       res.status(201).json({ bucket: created });
     } catch (err) {
@@ -5233,6 +5302,7 @@ app.put(
         changes: { name: d.name, bundle_price: d.bundle_price, active: d.active, item_count: d.items.length },
       });
       await client.query("COMMIT");
+      invalidateCatalogCache();
       const [updated] = await loadHydratedBuckets(pool, { ids: [id] });
       res.json({ bucket: updated });
     } catch (err) {
@@ -5267,12 +5337,384 @@ app.delete(
         summary: `Deleted bucket "${del.rows[0].name}"`,
         changes: { id, name: del.rows[0].name },
       });
+      invalidateCatalogCache();
       res.json({ ok: true });
     } catch (err) {
       sendRouteError(req, res, "admin_bucket_delete", err, "Could not delete bucket.");
     }
   }
 );
+
+const SCHEMA_BASE = ["https:", "", "schema.org"].join("/");
+
+const getBaseUrl = () =>
+  String(process.env.APP_BASE_URL || `http://localhost:${PORT}`).replace(/\/$/, "");
+
+const seoSlugify = (value) =>
+  String(value || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+
+const stripHtmlText = (value, maxLen = 320) =>
+  String(value || "")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLen);
+
+const csvEscape = (value) => {
+  const s = String(value ?? "");
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+};
+
+// ================= CENTRALIZED NOTIFICATIONS (Q&A REPLIES + ADMIN PUSH) =================
+const NOTIF_CACHE_TTL_MS = 15_000;
+const notifCache = new Map();
+
+function invalidateNotifCache(userId = null) {
+  if (userId == null) {
+    notifCache.clear();
+    return;
+  }
+  notifCache.delete(`u:${userId}`);
+}
+
+function getCachedNotifs(key) {
+  const hit = notifCache.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.ts > NOTIF_CACHE_TTL_MS) {
+    notifCache.delete(key);
+    return null;
+  }
+  return hit.data;
+}
+
+function setCachedNotifs(key, data) {
+  if (notifCache.size > 500) {
+    const firstKey = notifCache.keys().next().value;
+    if (firstKey !== undefined) notifCache.delete(firstKey);
+  }
+  notifCache.set(key, { ts: Date.now(), data });
+}
+
+function sanitizeNotifUrl(val) {
+  const raw = String(val || "").trim();
+  if (!raw) return "";
+  if (raw.startsWith("/")) return raw.slice(0, 500);
+  if (/^https?:\/\//i.test(raw)) return raw.slice(0, 500);
+  return "";
+}
+
+app.get("/api/notifications", async (req, res) => {
+  const userId = req.user?.id || null;
+  const cacheKey = userId ? `u:${userId}` : "guest";
+  try {
+    const cached = getCachedNotifs(cacheKey);
+    if (cached) return res.json(cached);
+
+    if (!userId) {
+      const { rows } = await pool.query(
+        `SELECT id, type, title, body, image_url, link_url, entity_type, entity_id, created_at
+         FROM notifications
+         WHERE user_id IS NULL
+         ORDER BY created_at DESC
+         LIMIT 20`
+      );
+      const payload = {
+        notifications: rows.map((r) => ({ ...r, is_read: false })),
+        unread_count: rows.length,
+      };
+      setCachedNotifs(cacheKey, payload);
+      return res.json(payload);
+    }
+
+    const { rows } = await pool.query(
+      `SELECT n.id, n.type, n.title, n.body, n.image_url, n.link_url,
+              n.entity_type, n.entity_id, n.created_at,
+              (nr.notification_id IS NOT NULL) AS is_read,
+              COUNT(*) FILTER (WHERE nr.notification_id IS NULL) OVER ()::int AS unread_count
+       FROM notifications n
+       LEFT JOIN notification_reads nr
+         ON nr.notification_id = n.id AND nr.user_id = $1
+       WHERE n.user_id = $1 OR n.user_id IS NULL
+       ORDER BY n.created_at DESC
+       LIMIT 30`,
+      [userId]
+    );
+    const unreadCount = Number(rows[0]?.unread_count || 0);
+    const payload = {
+      notifications: rows.map(({ unread_count: _uc, ...rest }) => rest),
+      unread_count: unreadCount,
+    };
+    setCachedNotifs(cacheKey, payload);
+    res.json(payload);
+  } catch (err) {
+    sendRouteError(req, res, "notifications_list", err, "Could not load notifications.");
+  }
+});
+
+app.post("/api/notifications/read-all", requireAuth, async (req, res) => {
+  try {
+    await pool.query(
+      `INSERT INTO notification_reads (notification_id, user_id)
+       SELECT n.id, $1
+       FROM notifications n
+       WHERE (n.user_id = $1 OR n.user_id IS NULL)
+         AND NOT EXISTS (
+           SELECT 1 FROM notification_reads nr
+           WHERE nr.notification_id = n.id AND nr.user_id = $1
+         )
+       ON CONFLICT (notification_id, user_id) DO NOTHING`,
+      [req.user.id]
+    );
+    invalidateNotifCache(req.user.id);
+    res.json({ ok: true });
+  } catch (err) {
+    sendRouteError(req, res, "notifications_read_all", err, "Could not mark notifications read.");
+  }
+});
+
+app.post(
+  "/api/notifications/:id/read",
+  requireAuth,
+  validate({ params: idParamSchema }),
+  async (req, res) => {
+    try {
+      const { id } = req.validated.params;
+      await pool.query(
+        `INSERT INTO notification_reads (notification_id, user_id)
+         SELECT n.id, $2
+         FROM notifications n
+         WHERE n.id = $1 AND (n.user_id = $2 OR n.user_id IS NULL)
+         ON CONFLICT (notification_id, user_id) DO NOTHING`,
+        [id, req.user.id]
+      );
+      invalidateNotifCache(req.user.id);
+      res.json({ ok: true });
+    } catch (err) {
+      sendRouteError(req, res, "notification_read_one", err, "Could not mark notification read.");
+    }
+  }
+);
+
+app.get("/api/admin/notifications", requireAdmin, async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT n.id, n.type, n.title, n.body, n.image_url, n.link_url, n.created_at,
+              COUNT(nr.user_id)::int AS read_count
+       FROM notifications n
+       LEFT JOIN notification_reads nr ON nr.notification_id = n.id
+       WHERE n.user_id IS NULL AND n.type = 'push'
+       GROUP BY n.id
+       ORDER BY n.created_at DESC
+       LIMIT 50`
+    );
+    res.json({ notifications: rows });
+  } catch (err) {
+    sendRouteError(req, res, "admin_notifications_list", err, "Could not load push notifications.");
+  }
+});
+
+app.post("/api/admin/notifications", requireAdmin, async (req, res) => {
+  try {
+    const title = String(req.body?.title || "").trim().slice(0, 180);
+    const body = String(req.body?.body || "").trim().slice(0, 1000);
+    const imageUrl = sanitizeNotifUrl(req.body?.image_url);
+    const linkUrl = sanitizeNotifUrl(req.body?.link_url);
+    if (title.length < 2) {
+      return res.status(400).json({ error: "Notification title must be at least 2 characters." });
+    }
+    const { rows } = await pool.query(
+      `INSERT INTO notifications (user_id, type, title, body, image_url, link_url, created_by)
+       VALUES (NULL, 'push', $1, $2, $3, $4, $5)
+       RETURNING id, type, title, body, image_url, link_url, created_at`,
+      [title, body, imageUrl, linkUrl, req.user.id]
+    );
+    await recordAuditLog(pool, {
+      admin: req.user,
+      ip: req.ip,
+      action: "notification.push",
+      entityType: "notification",
+      entityId: String(rows[0].id),
+      summary: `Sent push notification "${title}"`,
+      changes: { title, has_image: Boolean(imageUrl), link_url: linkUrl },
+    });
+    invalidateNotifCache();
+    res.status(201).json({ notification: { ...rows[0], read_count: 0 } });
+  } catch (err) {
+    sendRouteError(req, res, "admin_notification_create", err, "Could not send push notification.");
+  }
+});
+
+app.delete(
+  "/api/admin/notifications/:id",
+  requireAdmin,
+  validate({ params: idParamSchema }),
+  async (req, res) => {
+    try {
+      const { id } = req.validated.params;
+      const del = await pool.query(
+        "DELETE FROM notifications WHERE id = $1 AND user_id IS NULL RETURNING id, title",
+        [id]
+      );
+      if (!del.rows.length) {
+        return res.status(404).json({ error: "Push notification not found." });
+      }
+      await recordAuditLog(pool, {
+        admin: req.user,
+        ip: req.ip,
+        action: "notification.delete",
+        entityType: "notification",
+        entityId: String(id),
+        summary: `Deleted push notification "${del.rows[0].title}"`,
+        changes: { id },
+      });
+      invalidateNotifCache();
+      res.json({ ok: true });
+    } catch (err) {
+      sendRouteError(req, res, "admin_notification_delete", err, "Could not delete notification.");
+    }
+  }
+);
+
+app.get("/api/catalog/feed.json", async (req, res) => {
+  const baseUrl = getBaseUrl();
+  try {
+    const cached = getCachedEndpoint("catalog_feed_json");
+    if (cached) return res.json(cached);
+
+    const [{ rows: prodRows }, buckets] = await Promise.all([
+      pool.query(
+        `SELECT p.id, p.sku, p.name, p.description, p.price, p.compare_at_price, p.stock,
+                p.status, p.attributes, p.meta_title, p.meta_description, p.meta_keywords,
+                p.updated_at, c.name AS category_name
+         FROM products p
+         JOIN categories c ON c.id = p.category_id
+         WHERE p.status = 'active'
+         ORDER BY p.id ASC`
+      ),
+      loadHydratedBuckets(pool, { onlyActive: true }),
+    ]);
+
+    const products = prodRows.map((p) => {
+      const attrs = p.attributes && typeof p.attributes === "object" ? p.attributes : {};
+      const slug = seoSlugify(p.name) || "product";
+      const url = `${baseUrl}/product/${slug}-${p.id}`;
+      const plainDesc = p.meta_description || stripHtmlText(p.description, 320);
+      return {
+        "@type": "Product",
+        id: p.id,
+        sku: p.sku,
+        name: p.name,
+        meta_title: p.meta_title || `${p.name} — Vibe It`,
+        meta_description: plainDesc,
+        meta_keywords: p.meta_keywords || `${p.name}, ${p.category_name}, Vibe It, Pakistan`,
+        category: p.category_name,
+        brand: "Vibe It",
+        url,
+        image_url: attrs.image_url || "",
+        price: Number(p.price),
+        compare_at_price: p.compare_at_price ? Number(p.compare_at_price) : null,
+        currency: "PKR",
+        stock: Number(p.stock),
+        availability: Number(p.stock) > 0 ? `${SCHEMA_BASE}/InStock` : `${SCHEMA_BASE}/OutOfStock`,
+        badge: attrs.tag || "",
+        updated_at: p.updated_at,
+      };
+    });
+
+    const payload = {
+      "@context": SCHEMA_BASE,
+      store: "Vibe It",
+      country: "PK",
+      currency: "PKR",
+      updated_at: new Date().toISOString(),
+      sitemap_url: `${baseUrl}/sitemap.xml`,
+      llms_url: `${baseUrl}/llms.txt`,
+      products_count: products.length,
+      buckets_count: buckets.length,
+      products,
+      buckets: buckets.map((b) => ({
+        id: b.id,
+        name: b.name,
+        description: b.description,
+        bundle_price: Number(b.bundle_price),
+        original_total: Number(b.original_total),
+        savings: Number(b.savings),
+        delivery_fee: b.delivery_fee == null ? null : Number(b.delivery_fee),
+        currency: "PKR",
+        items: (b.items || []).map((it) => ({
+          product_id: it.product_id,
+          name: it.name,
+          quantity: it.quantity,
+        })),
+      })),
+    };
+
+    setCachedEndpoint("catalog_feed_json", payload);
+    res.json(payload);
+  } catch (err) {
+    sendRouteError(req, res, "catalog_feed_json", err, "Could not generate JSON catalog feed.");
+  }
+});
+
+app.get("/api/catalog/feed.csv", async (req, res) => {
+  const baseUrl = getBaseUrl();
+  try {
+    const cached = getCachedEndpoint("catalog_feed_csv");
+    if (cached) return res.type("text/csv; charset=utf-8").send(cached);
+
+    const { rows } = await pool.query(
+      `SELECT p.id, p.sku, p.name, p.description, p.price, p.stock,
+              p.attributes, p.meta_title, p.meta_description, c.name AS category_name
+       FROM products p
+       JOIN categories c ON c.id = p.category_id
+       WHERE p.status = 'active'
+       ORDER BY p.id ASC`
+    );
+
+    const headers = [
+      "id",
+      "title",
+      "description",
+      "link",
+      "image_link",
+      "availability",
+      "price",
+      "brand",
+      "condition",
+      "product_type",
+      "mpn",
+      "google_product_category",
+    ];
+    const lines = [headers.join(",")];
+    for (const p of rows) {
+      const attrs = p.attributes && typeof p.attributes === "object" ? p.attributes : {};
+      const slug = seoSlugify(p.name) || "product";
+      const row = [
+        p.id,
+        p.meta_title || p.name,
+        p.meta_description || stripHtmlText(p.description, 320),
+        `${baseUrl}/product/${slug}-${p.id}`,
+        attrs.image_url || "",
+        Number(p.stock) > 0 ? "in_stock" : "out_of_stock",
+        `${Number(p.price)} PKR`,
+        "Vibe It",
+        "new",
+        p.category_name,
+        p.sku,
+        p.category_name,
+      ];
+      lines.push(row.map(csvEscape).join(","));
+    }
+    const csv = lines.join("\n") + "\n";
+    setCachedEndpoint("catalog_feed_csv", csv);
+    res.type("text/csv; charset=utf-8").send(csv);
+  } catch (err) {
+    sendRouteError(req, res, "catalog_feed_csv", err, "Could not generate CSV catalog feed.");
+  }
+});
 
 app.use("/api", (req, res) => {
   res.status(404).json({
@@ -5282,14 +5724,104 @@ app.use("/api", (req, res) => {
 });
 
 app.get("/robots.txt", (_req, res) => {
-  const baseUrl = String(process.env.APP_BASE_URL || `http://localhost:${PORT}`).replace(/\/$/, "");
-  res.type("text/plain").send(`User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /account\nDisallow: /checkout\nDisallow: /invoice/\n\nSitemap: ${baseUrl}/sitemap.xml\n`);
+  const baseUrl = getBaseUrl();
+  res.type("text/plain").send(
+    [
+      "User-agent: *",
+      "Allow: /",
+      "Disallow: /admin",
+      "Disallow: /account",
+      "Disallow: /checkout",
+      "Disallow: /invoice/",
+      "",
+      "# AI Search & Shopping Crawlers",
+      "User-agent: GPTBot",
+      "Allow: /",
+      "User-agent: OAI-SearchBot",
+      "Allow: /",
+      "User-agent: ChatGPT-User",
+      "Allow: /",
+      "User-agent: ClaudeBot",
+      "Allow: /",
+      "User-agent: anthropic-ai",
+      "Allow: /",
+      "User-agent: Google-Extended",
+      "Allow: /",
+      "User-agent: PerplexityBot",
+      "Allow: /",
+      "",
+      `Sitemap: ${baseUrl}/sitemap.xml`,
+      `# LLMs: ${baseUrl}/llms.txt`,
+      `# Catalog JSON: ${baseUrl}/api/catalog/feed.json`,
+      `# Catalog CSV: ${baseUrl}/api/catalog/feed.csv`,
+      "",
+    ].join("\n")
+  );
+});
+
+app.get("/llms.txt", async (_req, res) => {
+  const baseUrl = getBaseUrl();
+  try {
+    const cached = getCachedEndpoint("llms_txt");
+    if (cached) return res.type("text/plain; charset=utf-8").send(cached);
+
+    const [{ rows: catRows }, { rows: prodRows }, buckets] = await Promise.all([
+      pool.query("SELECT name FROM categories ORDER BY id ASC"),
+      pool.query(
+        `SELECT p.id, p.name, p.sku, p.price, p.stock, p.meta_description, p.description, c.name AS category_name
+         FROM products p
+         JOIN categories c ON c.id = p.category_id
+         WHERE p.status = 'active'
+         ORDER BY p.id ASC`
+      ),
+      loadHydratedBuckets(pool, { onlyActive: true }),
+    ]);
+
+    const lines = [
+      "# Vibe It",
+      "> Pakistan's single-seller lifestyle, desk, travel, and everyday essentials store. All prices in PKR.",
+      "",
+      "## Discovery & Catalog Feeds",
+      `- Sitemap: ${baseUrl}/sitemap.xml`,
+      `- JSON Product Catalog: ${baseUrl}/api/catalog/feed.json`,
+      `- CSV Product Catalog (Merchant Center): ${baseUrl}/api/catalog/feed.csv`,
+      "",
+      "## Categories",
+      ...catRows.map((c) => `- ${c.name}`),
+      "",
+      "## Active Products",
+      ...prodRows.map((p) => {
+        const slug = seoSlugify(p.name) || "product";
+        const desc = p.meta_description || stripHtmlText(p.description, 160);
+        const avail = Number(p.stock) > 0 ? "In Stock" : "Out of Stock";
+        return `- [${p.name}](${baseUrl}/product/${slug}-${p.id}) — Rs. ${Number(p.price).toLocaleString("en-US")} PKR (${avail}, SKU: ${p.sku}, Category: ${p.category_name})${desc ? `: ${desc}` : ""}`;
+      }),
+    ];
+
+    if (buckets.length) {
+      lines.push("", "## Value Buckets (Discounted Bundles)");
+      for (const b of buckets) {
+        lines.push(
+          `- ${b.name} — Rs. ${Number(b.bundle_price).toLocaleString("en-US")} PKR (Save Rs. ${Number(b.savings).toLocaleString("en-US")} vs Rs. ${Number(b.original_total).toLocaleString("en-US")})`
+        );
+      }
+    }
+
+    const body = lines.join("\n") + "\n";
+    setCachedEndpoint("llms_txt", body);
+    res.type("text/plain; charset=utf-8").send(body);
+  } catch (err) {
+    logServerError(_req, "llms_txt", err);
+    res.status(500).send("Could not generate llms.txt.");
+  }
 });
 
 app.get("/sitemap.xml", async (_req, res) => {
   const baseUrl = String(process.env.APP_BASE_URL || `http://localhost:${PORT}`).replace(/\/$/, "");
   const staticPaths = ["/", "/shop", "/track", "/privacy", "/terms", "/returns", "/cookies"];
   try {
+    const cached = getCachedEndpoint("sitemap_xml");
+    if (cached) return res.type("application/xml").send(cached);
     const { rows } = await pool.query(
       `SELECT p.id, p.name, p.updated_at
        FROM products p
@@ -5319,7 +5851,9 @@ app.get("/sitemap.xml", async (_req, res) => {
         }</url>`
       );
     }
-    res.type("application/xml").send(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls.join("")}</urlset>\n`);
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls.join("")}</urlset>\n`;
+    setCachedEndpoint("sitemap_xml", xml);
+    res.type("application/xml").send(xml);
   } catch (err) {
     logServerError(_req, "sitemap", err);
     res.status(500).send("Could not generate sitemap.");
@@ -5338,5 +5872,5 @@ app.use(globalErrorHandler);
 
 await initDatabase();
 app.listen(PORT, "0.0.0.0", () => {
-  console.log(`VIBE.pk PostgreSQL API server running on http://0.0.0.0:${PORT}`);
+  console.log(`Vibe It PostgreSQL API server running on http://0.0.0.0:${PORT}`);
 });

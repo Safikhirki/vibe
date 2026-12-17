@@ -44,6 +44,6 @@ test("cancellations and COD refusals downgrade risk tier and block COD", () => {
 
 test("buildCustomerKey prefers userId then email then phone", () => {
   assert.equal(buildCustomerKey({ userId: 42, email: "a@b.pk" }), "user:42");
-  assert.equal(buildCustomerKey({ email: "TEST@Vibe.pk" }), "email:test@vibe.pk");
+  assert.equal(buildCustomerKey({ email: "TEST@VibeIt.pk" }), "email:test@vibeit.pk");
   assert.equal(buildCustomerKey({ phoneNorm: "923001234567" }), "phone:923001234567");
 });

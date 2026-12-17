@@ -2,7 +2,7 @@ import { Link } from "react-router-dom";
 import { Seo } from "../components/Seo";
 
 const LAST_UPDATED = "December 17, 2026";
-const CONTACT_EMAIL = "hello@vibe.pk";
+const CONTACT_EMAIL = "hello@vibeit.pk";
 
 const POLICY_TABS = [
   { kind: "privacy", label: "Privacy Policy", path: "/privacy" },
@@ -15,9 +15,9 @@ const POLICY_CONTENT = {
   privacy: {
     title: "Privacy Policy",
     description:
-      "How VIBE.pk collects, uses, secures, and protects your personal information when you browse, shop, or manage an account in Pakistan.",
+      "How Vibe It collects, uses, secures, and protects your personal information when you browse, shop, or manage an account in Pakistan.",
     intro:
-      "At VIBE.pk, we only collect the information needed to deliver your orders, keep your account secure, and prevent fraud. This policy explains what data we handle, how our platform stores and protects it, who we share it with, and what choices you have.",
+      "At Vibe It, we only collect the information needed to deliver your orders, keep your account secure, and prevent fraud. This policy explains what data we handle, how our platform stores and protects it, who we share it with, and what choices you have.",
     sections: [
       {
         heading: "1. Information we collect",
@@ -30,7 +30,7 @@ const POLICY_CONTENT = {
       {
         heading: "2. How we use your information",
         bullets: [
-          "To confirm, pack, ship, and track orders placed on VIBE.pk.",
+          "To confirm, pack, ship, and track orders placed on Vibe It.",
           "To verify Cash on Delivery orders using a one-time phone code (OTP) before dispatch.",
           "To send order confirmations, status updates, password reset links, email verification links, and back-in-stock alerts.",
           "To maintain your account features, including order history, saved addresses, and synced wishlist items.",
@@ -61,7 +61,7 @@ const POLICY_CONTENT = {
       {
         heading: "5. Order history and trust scoring",
         paragraphs: [
-          "To keep Cash on Delivery sustainable for genuine shoppers across Pakistan, VIBE.pk maintains an internal customer trust score based on order completion, cancellations, and delivery refusals. Accounts or phone numbers with repeated fake orders, unpicked parcels, or suspected fraud may face COD restrictions or order verification requirements.",
+          "To keep Cash on Delivery sustainable for genuine shoppers across Pakistan, Vibe It maintains an internal customer trust score based on order completion, cancellations, and delivery refusals. Accounts or phone numbers with repeated fake orders, unpicked parcels, or suspected fraud may face COD restrictions or order verification requirements.",
         ],
       },
       {
@@ -73,7 +73,7 @@ const POLICY_CONTENT = {
       {
         heading: "7. Legal framework and standards",
         paragraphs: [
-          "We operate in accordance with applicable laws of Pakistan, including the Electronic Transactions Ordinance, 2002, the Prevention of Electronic Crimes Act, 2016 (PECA), and the Payment Systems and Electronic Fund Transfers Act, 2007. Pakistan has not yet enacted a comprehensive standalone Personal Data Protection Act; however, VIBE.pk voluntarily follows core international privacy principles aligned with the GDPR and global e-commerce standards, including data minimization, purpose limitation, and transparent access rights.",
+          "We operate in accordance with applicable laws of Pakistan, including the Electronic Transactions Ordinance, 2002, the Prevention of Electronic Crimes Act, 2016 (PECA), and the Payment Systems and Electronic Fund Transfers Act, 2007. Pakistan has not yet enacted a comprehensive standalone Personal Data Protection Act; however, Vibe It voluntarily follows core international privacy principles aligned with the GDPR and global e-commerce standards, including data minimization, purpose limitation, and transparent access rights.",
         ],
       },
       {
@@ -88,9 +88,9 @@ const POLICY_CONTENT = {
   terms: {
     title: "Terms & Conditions",
     description:
-      "The terms governing orders, pricing, payments, courier delivery, fraud prevention, and legal rights on VIBE.pk.",
+      "The terms governing orders, pricing, payments, courier delivery, fraud prevention, and legal rights on Vibe It.",
     intro:
-      "Welcome to VIBE.pk. By visiting our website, creating an account, or placing an order, you agree to be bound by these Terms & Conditions, our Privacy Policy, our Return Policy, and our Cookie Notice. If you do not agree with any part of these terms, please do not use the store.",
+      "Welcome to Vibe It. By visiting our website, creating an account, or placing an order, you agree to be bound by these Terms & Conditions, our Privacy Policy, our Return Policy, and our Cookie Notice. If you do not agree with any part of these terms, please do not use the store.",
     sections: [
       {
         heading: "1. Accounts and eligibility",
@@ -117,13 +117,13 @@ const POLICY_CONTENT = {
         heading: "4. Order cancellations and parcel refusal",
         paragraphs: [
           "You may cancel an order directly before it moves into processing or dispatch. Once a parcel is handed to the courier, cancellation is treated as a refusal or return subject to our Return Policy.",
-          "Repeatedly cancelling orders after dispatch, refusing to pick up COD parcels, ignoring courier confirmation calls, or submitting false addresses harms store operations and courier delivery networks. Any such behavior negatively affects your order history and internal trust score on VIBE.pk. Where permitted by law, confirmed refusal and fraud risk records may also affect your eligibility and reputation across participating courier verification networks and e-commerce platforms operating nationwide in Pakistan, including loss of Cash on Delivery privileges.",
+          "Repeatedly cancelling orders after dispatch, refusing to pick up COD parcels, ignoring courier confirmation calls, or submitting false addresses harms store operations and courier delivery networks. Any such behavior negatively affects your order history and internal trust score on Vibe It. Where permitted by law, confirmed refusal and fraud risk records may also affect your eligibility and reputation across participating courier verification networks and e-commerce platforms operating nationwide in Pakistan, including loss of Cash on Delivery privileges.",
         ],
       },
       {
         heading: "5. Fraud prevention and legal action",
         paragraphs: [
-          "We take fraud, scams, fake orders, identity misuse, chargeback abuse, and tampering seriously. If any customer or visitor attempts to defraud VIBE.pk, uses stolen payment details, submits fabricated return claims, swaps items inside return parcels, abuses promo systems, or interferes with our website security, we reserve the full right to cancel active orders, blacklist the associated account, phone number, email, and address, and initiate civil and criminal legal action.",
+          "We take fraud, scams, fake orders, identity misuse, chargeback abuse, and tampering seriously. If any customer or visitor attempts to defraud Vibe It, uses stolen payment details, submits fabricated return claims, swaps items inside return parcels, abuses promo systems, or interferes with our website security, we reserve the full right to cancel active orders, blacklist the associated account, phone number, email, and address, and initiate civil and criminal legal action.",
           "In cases of fraud or cybercrime, we reserve the right to report the matter and share relevant transaction logs, IP addresses, and communication records with the Federal Investigation Agency (FIA) Cyber Crime Wing, law enforcement agencies, and courts under applicable laws of Pakistan.",
         ],
       },
@@ -137,13 +137,13 @@ const POLICY_CONTENT = {
       {
         heading: "7. Intellectual property",
         paragraphs: [
-          "All VIBE.pk branding, logos, layouts, product copy, graphics, and software code are owned by or licensed to VIBE.pk. You may not copy, republish, or use them commercially without our written permission.",
+          "All Vibe It branding, logos, layouts, product copy, graphics, and software code are owned by or licensed to Vibe It. You may not copy, republish, or use them commercially without our written permission.",
         ],
       },
       {
         heading: "8. Limitation of liability",
         paragraphs: [
-          "We aim to keep product photos, descriptions, stock counts, and delivery estimates accurate. Colors may look slightly different depending on your screen settings. To the fullest extent allowed by law, VIBE.pk is not liable for indirect, incidental, or consequential losses, or for courier delays caused by weather, public holidays, strikes, or events outside our reasonable control.",
+          "We aim to keep product photos, descriptions, stock counts, and delivery estimates accurate. Colors may look slightly different depending on your screen settings. To the fullest extent allowed by law, Vibe It is not liable for indirect, incidental, or consequential losses, or for courier delays caused by weather, public holidays, strikes, or events outside our reasonable control.",
         ],
       },
       {
@@ -165,9 +165,9 @@ const POLICY_CONTENT = {
   returns: {
     title: "Return & Exchange Policy",
     description:
-      "Return window, product condition rules, warranty exceptions, and refund timelines for VIBE.pk orders in Pakistan.",
+      "Return window, product condition rules, warranty exceptions, and refund timelines for Vibe It orders in Pakistan.",
     intro:
-      "We want every VIBE.pk delivery to reach you in proper shape. Please inspect your parcel right after delivery and keep your order number ready if you need to raise a return or exchange request.",
+      "We want every Vibe It delivery to reach you in proper shape. Please inspect your parcel right after delivery and keep your order number ready if you need to raise a return or exchange request.",
     sections: [
       {
         heading: "1. Two-day return window",
@@ -203,7 +203,7 @@ const POLICY_CONTENT = {
       {
         heading: "5. Courier refusal at delivery",
         paragraphs: [
-          "Please do not reject a confirmed Cash on Delivery parcel at the doorstep without a valid reason. If you believe something is wrong after opening, accept the delivery and contact our team within 2 days so we can resolve it properly. Unjustified refusals or repeated failed pickups are recorded in your order history and can restrict your future ordering and COD eligibility across VIBE.pk and participating nationwide delivery networks.",
+          "Please do not reject a confirmed Cash on Delivery parcel at the doorstep without a valid reason. If you believe something is wrong after opening, accept the delivery and contact our team within 2 days so we can resolve it properly. Unjustified refusals or repeated failed pickups are recorded in your order history and can restrict your future ordering and COD eligibility across Vibe It and participating nationwide delivery networks.",
         ],
       },
       {
@@ -235,9 +235,9 @@ const POLICY_CONTENT = {
   cookies: {
     title: "Cookie Notice",
     description:
-      "Details on the exact cookies and browser storage used by VIBE.pk for secure login, CSRF protection, shopping bag, and preferences.",
+      "Details on the exact cookies and browser storage used by Vibe It for secure login, CSRF protection, shopping bag, and preferences.",
     intro:
-      "Cookies and browser local storage help VIBE.pk keep your session secure, protect checkout forms from tampering, and remember your shopping bag between visits. This notice lists exactly what our storefront uses and why.",
+      "Cookies and browser local storage help Vibe It keep your session secure, protect checkout forms from tampering, and remember your shopping bag between visits. This notice lists exactly what our storefront uses and why.",
     sections: [
       {
         heading: "1. Essential cookies we set",
@@ -263,7 +263,7 @@ const POLICY_CONTENT = {
       {
         heading: "3. Analytics and third-party tools",
         paragraphs: [
-          "VIBE.pk does not use invasive third-party advertising trackers to sell your browsing profile. If optional performance or analytics tools are enabled in the future, they will be disclosed here and configured in line with applicable privacy requirements.",
+          "Vibe It does not use invasive third-party advertising trackers to sell your browsing profile. If optional performance or analytics tools are enabled in the future, they will be disclosed here and configured in line with applicable privacy requirements.",
         ],
       },
       {
@@ -275,7 +275,7 @@ const POLICY_CONTENT = {
       {
         heading: "5. Questions",
         paragraphs: [
-          `If you have any questions about how VIBE.pk uses cookies or browser storage, reach us at ${CONTACT_EMAIL}.`,
+          `If you have any questions about how Vibe It uses cookies or browser storage, reach us at ${CONTACT_EMAIL}.`,
         ],
       },
     ],
@@ -289,7 +289,7 @@ export function PolicyPage({ kind }) {
   return (
     <main className="mx-auto max-w-3xl px-5 py-14 sm:px-8 sm:py-16">
       <Seo
-        title={`${page.title} | VIBE.pk`}
+        title={`${page.title} | Vibe It`}
         description={page.description}
         canonical={`${window.location.origin}/${activeKind}`}
       />

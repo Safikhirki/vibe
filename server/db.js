@@ -57,8 +57,29 @@ const CATALOG_CACHE_TTL_MS = 30_000;
 const CATALOG_CACHE_MAX_ENTRIES = 200;
 const catalogCache = new Map();
 
+// Separate bounded cache for lightweight public endpoints (categories, buckets, sitemap, llms.txt, catalog feeds).
+const ENDPOINT_CACHE_TTL_MS = 60_000;
+const ENDPOINT_CACHE_MAX_ENTRIES = 100;
+const endpointCache = new Map();
+
+export function getCachedEndpoint(key) {
+  const hit = endpointCache.get(key);
+  if (hit && hit.exp > Date.now()) return hit.value;
+  if (hit) endpointCache.delete(key);
+  return undefined;
+}
+
+export function setCachedEndpoint(key, value, ttlMs = ENDPOINT_CACHE_TTL_MS) {
+  if (endpointCache.size >= ENDPOINT_CACHE_MAX_ENTRIES) {
+    endpointCache.delete(endpointCache.keys().next().value);
+  }
+  endpointCache.set(key, { value, exp: Date.now() + ttlMs });
+  return value;
+}
+
 export function invalidateCatalogCache() {
   catalogCache.clear();
+  endpointCache.clear();
 }
 
 export function formatProductRow(row) {
@@ -108,6 +129,9 @@ export function formatProductRow(row) {
     rating,
     reviews_count: reviewCount,
     weight_grams: Number(row.weight_grams ?? 500),
+    meta_title: row.meta_title || "",
+    meta_description: row.meta_description || "",
+    meta_keywords: row.meta_keywords || "",
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
@@ -804,7 +828,7 @@ export async function seedIfEmpty() {
     if (rows[0].count > 0) return;
 
     const devAdminEmail =
-      (process.env.ADMIN_EMAIL || "admin@vibe.pk").trim().toLowerCase();
+      (process.env.ADMIN_EMAIL || "admin@vibeit.pk").trim().toLowerCase();
     let devAdminPassword = process.env.ADMIN_PASSWORD || "";
     let generatedDevAdminPassword = false;
 

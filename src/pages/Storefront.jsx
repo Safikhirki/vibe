@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams , useLocation } from "react-router-dom";
 import {
   Star,
   Heart,
@@ -1239,9 +1239,54 @@ export function ProductDetail() {
   const [reviewFilterStar, setReviewFilterStar] = useState(0);
   const [eligibility, setEligibility] = useState(null);
   const [submittingReview, setSubmittingReview] = useState(false);
+  const [highlightedQuestionId, setHighlightedQuestionId] = useState(null);
+  const location = useLocation();
+
+  useEffect(() => {
+    const match = String(location.hash || "").match(/^#question-(\d+)$/);
+    if (!match || !questions.length) return;
+    const qid = match[1];
+    const el = document.getElementById(`question-${qid}`);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      setHighlightedQuestionId(qid);
+      const t = setTimeout(() => setHighlightedQuestionId(null), 3500);
+      return () => clearTimeout(t);
+    }
+  }, [location.hash, questions]);
   const [questions, setQuestions] = useState([]);
   const [qForm, setQForm] = useState({ asker_name: "", question: "" });
   const [submittingQuestion, setSubmittingQuestion] = useState(false);
+  const [notifyEmail, setNotifyEmail] = useState("");
+  const [notifySaving, setNotifySaving] = useState(false);
+  const [notifyDone, setNotifyDone] = useState("");
+
+  useEffect(() => {
+    setNotifyDone("");
+    setNotifyEmail(user?.email || "");
+  }, [id, user?.email]);
+
+  const handleBackInStockSubmit = async (e) => {
+    e.preventDefault();
+    const cleanEmail = notifyEmail.trim();
+    if (!cleanEmail) {
+      notify("Please enter your email address.", "error");
+      return;
+    }
+    setNotifySaving(true);
+    try {
+      const res = await apiFetch(`/api/products/${id}/back-in-stock`, {
+        method: "POST",
+        body: { email: cleanEmail },
+      });
+      setNotifyDone(res.message || "We'll email you when this item is back in stock!");
+      notify("Back-in-stock alert saved!", "success");
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setNotifySaving(false);
+    }
+  };
 
   useEffect(() => {
     setQty(1);
@@ -1403,8 +1448,13 @@ export function ProductDetail() {
   return (
     <>
       <Seo
-        title={`${p.name} — VIBE.pk`}
-        description={p.description || `${p.name} at VIBE.pk`}
+        title={p.meta_title || `${p.name} — Vibe It`}
+        description={
+          p.meta_description ||
+          String(p.description || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 320) ||
+          `${p.name} at Vibe It`
+        }
+        keywords={p.meta_keywords || `${p.name}, ${p.category}, Vibe It, Pakistan`}
         canonical={canonicalUrl}
         image={p.image_url}
         type="product"
@@ -1412,15 +1462,30 @@ export function ProductDetail() {
           "@context": "https://schema.org",
           "@type": "Product",
           name: p.name,
-          description: p.description || "",
+          description:
+            p.meta_description ||
+            String(p.description || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 320),
+          url: canonicalUrl,
           image: p.image_url ? [p.image_url] : [],
           sku: p.sku,
+          category: p.category,
+          brand: { "@type": "Brand", name: "Vibe It" },
           offers: {
             "@type": "Offer",
+            url: canonicalUrl,
             priceCurrency: "PKR",
             price: p.price,
             availability: p.stock > 0 ? "https://schema.org/InStock" : "https://schema.org/OutOfStock",
           },
+          ...(Number(p.reviews_count || 0) > 0
+            ? {
+                aggregateRating: {
+                  "@type": "AggregateRating",
+                  ratingValue: Number(p.rating || 5),
+                  reviewCount: Number(p.reviews_count),
+                },
+              }
+            : {}),
         }}
       />
     <div className="min-h-screen bg-white">
@@ -1585,6 +1650,37 @@ export function ProductDetail() {
                     />
                   </button>
                 </div>
+
+                {soldOut && (
+                  <div className="mt-3 rounded-2xl border border-[#e8e1ee] bg-[#fbf9fd] p-4">
+                    {notifyDone ? (
+                      <p className="text-xs font-bold text-emerald-700">{notifyDone}</p>
+                    ) : (
+                      <form onSubmit={handleBackInStockSubmit} className="space-y-2.5">
+                        <p className="text-xs font-bold text-ink">
+                          Notify me when back in stock
+                        </p>
+                        <div className="flex flex-col gap-2 sm:flex-row">
+                          <input
+                            type="email"
+                            required
+                            value={notifyEmail}
+                            onChange={(e) => setNotifyEmail(e.target.value)}
+                            placeholder="Enter your email address"
+                            className="flex-1 rounded-xl border border-[#e8e1ee] bg-white px-3.5 py-2.5 text-xs outline-none focus:border-vibe"
+                          />
+                          <button
+                            type="submit"
+                            disabled={notifySaving}
+                            className="shrink-0 rounded-xl bg-ink px-4 py-2.5 text-xs font-extrabold text-lime transition hover:bg-vibe hover:text-white disabled:opacity-50"
+                          >
+                            {notifySaving ? "SAVING..." : "NOTIFY ME"}
+                          </button>
+                        </div>
+                      </form>
+                    )}
+                  </div>
+                )}
 
                 <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-[#68636e]">
                   <span className="inline-flex items-center gap-1">
@@ -1897,7 +1993,12 @@ export function ProductDetail() {
               questions.map((q) => (
                 <div
                   key={q.id}
-                  className="rounded-2xl border border-[#eee8f3] bg-white p-4"
+                  id={`question-${q.id}`}
+                  className={`rounded-2xl border p-4 transition-all duration-500 ${
+                    String(highlightedQuestionId) === String(q.id)
+                      ? "border-vibe bg-[#f7f2fc] ring-2 ring-vibe/30 shadow-md"
+                      : "border-[#eee8f3] bg-white"
+                  }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#777]">
                     <b className="text-ink">Q: {q.question}</b>
@@ -1907,7 +2008,7 @@ export function ProductDetail() {
                   </div>
                   {q.answer ? (
                     <div className="mt-2.5 rounded-xl bg-[#f7f2fc] px-3.5 py-2.5 text-xs text-[#3b3442]">
-                      <b className="text-vibe">VIBE.pk:</b> {q.answer}
+                      <b className="text-vibe">Vibe It:</b> {q.answer}
                       {q.answered_at && (
                         <span className="ml-2 text-[10px] text-[#8a8293]">
                           {q.answered_at}
@@ -1916,7 +2017,7 @@ export function ProductDetail() {
                     </div>
                   ) : (
                     <p className="mt-2 text-[11px] text-[#8a8293]">
-                      Awaiting reply from VIBE.pk team.
+                      Awaiting reply from Vibe It team.
                     </p>
                   )}
                 </div>
@@ -2592,7 +2693,7 @@ export function Checkout() {
         <form onSubmit={submit} className="space-y-7">
           {!user && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#eee8f3] bg-[#fbf9fd] px-4 py-3 text-xs">
-              <span>Have a VIBE.pk account? Sign in to pre-fill details & save your order history.</span>
+              <span>Have a Vibe It account? Sign in to pre-fill details & save your order history.</span>
               <Link to="/account" className="font-extrabold text-vibe underline">
                 Sign in
               </Link>
@@ -2747,7 +2848,7 @@ export function Checkout() {
                     ]
                   : []),
                 ...(import.meta.env.VITE_ENABLE_BANK_TRANSFER === "true"
-                  ? [["bank", "Bank Transfer (IBFT / Raast)", "Meezan Bank IBAN: PK36MEZN0002340108423000 · Title: VIBE.PK"]]
+                  ? [["bank", "Bank Transfer (IBFT / Raast)", "Meezan Bank IBAN: PK36MEZN0002340108423000 · Title: vibeit.pk"]]
                   : []),
               ].map(([key, title, desc]) => (
                 <label

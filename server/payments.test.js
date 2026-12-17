@@ -214,7 +214,7 @@ test("JazzCash and Easypaisa checkout session builders return signed POST payloa
   await withEnv(
     {
       NODE_ENV: "production",
-      APP_BASE_URL: "https://vibe.pk",
+      APP_BASE_URL: "https://vibeit.pk",
       JAZZCASH_ENV: "sandbox",
       JAZZCASH_MERCHANT_ID: "MC12345",
       JAZZCASH_PASSWORD: "demo-password",

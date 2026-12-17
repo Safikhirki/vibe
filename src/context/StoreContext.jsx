@@ -416,7 +416,7 @@ export function StoreProvider({ children }) {
     });
     setUser(data.user);
     notify(
-      `Welcome to VIBE.pk, ${data.user.name.split(" ")[0]}! Check your email to verify your account.`,
+      `Welcome to Vibe It, ${data.user.name.split(" ")[0]}! Check your email to verify your account.`,
       "success"
     );
     return data.user;

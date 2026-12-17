@@ -25,6 +25,8 @@ import {
   ChevronUp,
   Eye,
   Boxes,
+  Bell,
+  MessageSquare,
 } from "lucide-react";
 import { useStore } from "../context/StoreContext";
 import {
@@ -52,6 +54,9 @@ const EMPTY_PRODUCT = {
   tag: "NEW DROP",
   color: "bg-[#F1E7FF]",
   description: "",
+  meta_title: "",
+  meta_description: "",
+  meta_keywords: "",
   featured: true,
   active: true,
 };
@@ -177,7 +182,11 @@ export function AdminDashboard() {
   });
   const [reviews, setReviews] = useState([]);
   const [questions, setQuestions] = useState([]);
+  const [pushList, setPushList] = useState([]);
+  const [pushForm, setPushForm] = useState({ title: "", body: "", image_url: "", link_url: "" });
+  const [sendingPush, setSendingPush] = useState(false);
   const [answerDrafts, setAnswerDrafts] = useState({});
+  const [messageFilter, setMessageFilter] = useState("all");
   const [orderRequests, setOrderRequests] = useState([]);
   const [shippingRates, setShippingRates] = useState([]);
   const [courierDrafts, setCourierDrafts] = useState({});
@@ -211,7 +220,7 @@ export function AdminDashboard() {
     if (user?.role !== "admin") return;
     setLoading(true);
     try {
-      const [s, o, p, c, pr, sub, al, rv, orq, sr, bk, qs] = await Promise.all([
+      const [s, o, p, c, pr, sub, al, rv, orq, sr, bk, qs, nt] = await Promise.all([
         apiFetch("/api/admin/stats"),
         apiFetch("/api/admin/orders"),
         apiFetch("/api/admin/products"),
@@ -224,6 +233,7 @@ export function AdminDashboard() {
         apiFetch("/api/admin/shipping-rates"),
         apiFetch("/api/admin/buckets"),
         apiFetch("/api/admin/questions"),
+        apiFetch("/api/admin/notifications"),
       ]);
       setStats(s);
       setOrders(o.orders || []);
@@ -237,6 +247,7 @@ export function AdminDashboard() {
       setShippingRates(sr.rates || []);
       setBuckets(bk.buckets || []);
       setQuestions(qs.questions || []);
+      setPushList(nt?.notifications || []);
     } catch (err) {
       notify(err.message, "error");
     } finally {
@@ -314,15 +325,18 @@ export function AdminDashboard() {
     return (
       <main className="mx-auto max-w-md px-5 py-16">
         <div className="rounded-3xl border border-[#eee8f3] bg-white p-8 shadow-sm">
-          <div className="mx-auto grid h-12 w-12 place-items-center rounded-2xl bg-[#f3ebff] text-vibe">
-            {gateStep === "credentials" ? <Lock size={22} /> : <ShieldCheck size={22} />}
+          <div className="flex flex-col items-center gap-3">
+            <img src="/brand/logo-color.png" alt="Vibe It" className="h-9 w-auto object-contain" />
+            <div className="grid h-11 w-11 place-items-center rounded-2xl bg-[#f3ebff] text-vibe">
+              {gateStep === "credentials" ? <Lock size={20} /> : <ShieldCheck size={20} />}
+            </div>
           </div>
           <h1 className="mt-4 text-center font-display text-2xl font-extrabold">
             {gateStep === "2fa"
               ? "Two-Factor Verification"
               : gateStep === "2fa-setup"
               ? "Set Up Admin 2FA"
-              : "VIBE.pk Admin Portal"}
+              : "Vibe It Admin Portal"}
           </h1>
           <p className="mt-2 text-center text-xs leading-5 text-[#777]">
             {gateStep === "2fa"
@@ -556,6 +570,45 @@ export function AdminDashboard() {
     }
   };
 
+
+  const handleSendPush = async (e) => {
+    e.preventDefault();
+    if (pushForm.title.trim().length < 2) {
+      return notify("Title must be at least 2 characters.", "error");
+    }
+    setSendingPush(true);
+    try {
+      const data = await apiFetch("/api/admin/notifications", {
+        method: "POST",
+        body: {
+          title: pushForm.title.trim(),
+          body: pushForm.body.trim(),
+          image_url: pushForm.image_url.trim(),
+          link_url: pushForm.link_url.trim(),
+        },
+      });
+      if (data?.notification) {
+        setPushList((prev) => [data.notification, ...prev]);
+      }
+      setPushForm({ title: "", body: "", image_url: "", link_url: "" });
+      notify("Push notification sent to all shoppers!", "success");
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setSendingPush(false);
+    }
+  };
+
+  const handleDeletePush = async (id) => {
+    try {
+      await apiFetch(`/api/admin/notifications/${id}`, { method: "DELETE" });
+      setPushList((prev) => prev.filter((item) => item.id !== id));
+      notify("Push notification deleted.", "success");
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
+
   const handleSaveProduct = async (e) => {
     e.preventDefault();
     setSavingProduct(true);
@@ -568,6 +621,9 @@ export function AdminDashboard() {
           : {}),
         category: String(editingProduct.category || "Home Decor").trim(),
         description: String(editingProduct.description || "").trim(),
+        meta_title: String(editingProduct.meta_title || "").trim(),
+        meta_description: String(editingProduct.meta_description || "").trim(),
+        meta_keywords: String(editingProduct.meta_keywords || "").trim(),
         price: finalPrice,
         was,
         stock: Math.floor(Number(editingProduct.stock ?? 0)),
@@ -1022,13 +1078,20 @@ export function AdminDashboard() {
       {/* Admin Top Header */}
       <div className="border-b border-[#eee8f3] bg-white">
         <div className="mx-auto flex max-w-[1200px] flex-wrap items-center justify-between gap-4 px-5 py-7 sm:px-8">
-          <div>
-            <p className="text-[10px] font-extrabold tracking-[2px] text-vibe">
-              STORE OPERATIONS · PAKISTAN
-            </p>
-            <h1 className="mt-1 font-display text-3xl font-extrabold tracking-tight">
-              VIBE.pk Control Center
-            </h1>
+          <div className="flex items-center gap-3.5">
+            <img
+              src="/brand/logo-gradient-square.png"
+              alt="Vibe It"
+              className="h-12 w-12 rounded-2xl object-cover shadow-sm"
+            />
+            <div>
+              <p className="text-[10px] font-extrabold tracking-[2px] text-vibe">
+                STORE OPERATIONS · PAKISTAN
+              </p>
+              <h1 className="mt-0.5 font-display text-3xl font-extrabold tracking-tight">
+                Vibe It Control Center
+              </h1>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
@@ -1051,6 +1114,30 @@ export function AdminDashboard() {
               {dummyBusy === "remove"
                 ? "Removing..."
                 : `Remove Dummy Products${dummyCount ? ` (${dummyCount})` : ""}`}
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab("messages")}
+              className={`relative inline-flex items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-extrabold transition ${
+                tab === "messages"
+                  ? "border-vibe bg-vibe text-white"
+                  : "border-[#e8e1ee] bg-white text-ink hover:border-vibe hover:text-vibe"
+              }`}
+              title="Customer Questions & Messages"
+            >
+              <MessageSquare size={14} />
+              <span>Messages</span>
+              {questions.filter((q) => !q.answer).length > 0 && (
+                <span
+                  className={`grid min-w-[18px] place-items-center rounded-full px-1.5 py-0.5 text-[10px] font-extrabold leading-none ${
+                    tab === "messages"
+                      ? "bg-lime text-ink"
+                      : "bg-vibe text-white"
+                  }`}
+                >
+                  {questions.filter((q) => !q.answer).length}
+                </span>
+              )}
             </button>
             <button
               onClick={loadAll}
@@ -1084,6 +1171,12 @@ export function AdminDashboard() {
             ["orders", `Orders (${orders.length})`, ShoppingBag],
             ["products", `Products & Stock (${adminProducts.length})`, Package],
             ["buckets", `Buckets (${buckets.length})`, Boxes],
+            [
+              "messages",
+              `Messages${questions.filter((q) => !q.answer).length ? ` (${questions.filter((q) => !q.answer).length})` : ""}`,
+              MessageSquare,
+            ],
+            ["push", `Push Alerts${pushList.length ? ` (${pushList.length})` : ""}`, Bell],
             ["promos", `Promos & Customers`, Users],
             ["shipping", `Requests & Shipping`, Truck],
             ["audit", `Audit & Security (${auditLogs.length})`, ShieldCheck],
@@ -2495,23 +2588,260 @@ export function AdminDashboard() {
                 </div>
               </div>
 
-              <div className="rounded-2xl border border-[#eee8f3] bg-white p-6">
-                <h3 className="font-display text-lg font-bold">
-                  Product Q&amp;A ({questions.filter((q) => !q.answer).length} unanswered)
-                </h3>
-                <div className="mt-4 space-y-3">
-                  {questions.length === 0 && (
-                    <p className="text-xs text-[#777]">No customer questions yet.</p>
-                  )}
-                  {questions.map((q) => (
+            </div>
+          </div>
+        )}
+
+        {/* ================= MESSAGES / PRODUCT Q&A INBOX TAB ================= */}
+        {tab === "push" && (
+          <div className="grid gap-6 lg:grid-cols-[420px_1fr]">
+            <form
+              onSubmit={handleSendPush}
+              className="h-fit space-y-4 rounded-3xl border border-[#eee8f3] bg-white p-6 shadow-sm"
+            >
+              <div>
+                <h2 className="font-display text-lg font-extrabold text-ink">
+                  Send Push Notification
+                </h2>
+                <p className="mt-1 text-xs text-[#777]">
+                  Appears live in every shopper&apos;s header notification bell dropdown.
+                </p>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-extrabold text-[#555]">
+                  Title *
+                </label>
+                <input
+                  required
+                  type="text"
+                  maxLength={180}
+                  value={pushForm.title}
+                  onChange={(e) => setPushForm((p) => ({ ...p, title: e.target.value }))}
+                  placeholder="Flash Sale: 25% Off Desk Essentials!"
+                  className="w-full rounded-xl border border-[#e4dce9] px-3.5 py-2.5 text-xs outline-none focus:border-vibe"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-extrabold text-[#555]">
+                  Message
+                </label>
+                <textarea
+                  rows={3}
+                  maxLength={1000}
+                  value={pushForm.body}
+                  onChange={(e) => setPushForm((p) => ({ ...p, body: e.target.value }))}
+                  placeholder="Limited time offer — free delivery on Value Buckets today."
+                  className="w-full rounded-xl border border-[#e4dce9] px-3.5 py-2.5 text-xs outline-none focus:border-vibe"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-extrabold text-[#555]">
+                  Image URL <span className="font-normal text-[#999]">(optional)</span>
+                </label>
+                <input
+                  type="text"
+                  value={pushForm.image_url}
+                  onChange={(e) => setPushForm((p) => ({ ...p, image_url: e.target.value }))}
+                  placeholder="/brand/logo-gradient-square.png or image URL"
+                  className="w-full rounded-xl border border-[#e4dce9] px-3.5 py-2.5 text-xs outline-none focus:border-vibe"
+                />
+                {pushForm.image_url.trim() && (
+                  <div className="mt-2 flex items-center gap-3 rounded-xl border border-[#eee8f3] bg-[#fbf9fd] p-2.5">
+                    <img
+                      src={pushForm.image_url.trim()}
+                      alt="Preview"
+                      className="h-12 w-12 rounded-lg object-cover border border-[#e4dce9]"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-xs font-extrabold text-ink">
+                        {pushForm.title || "Notification Preview"}
+                      </p>
+                      <p className="line-clamp-2 text-[11px] text-[#68636e]">
+                        {pushForm.body || "Your message will appear here."}
+                      </p>
+                    </div>
+                  </div>
+                )}
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-extrabold text-[#555]">
+                  Click Link <span className="font-normal text-[#999]">(optional)</span>
+                </label>
+                <input
+                  type="text"
+                  value={pushForm.link_url}
+                  onChange={(e) => setPushForm((p) => ({ ...p, link_url: e.target.value }))}
+                  placeholder="/shop or /product/..."
+                  className="w-full rounded-xl border border-[#e4dce9] px-3.5 py-2.5 text-xs outline-none focus:border-vibe"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={sendingPush}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-vibe px-4 py-3 text-xs font-extrabold text-white shadow-sm transition hover:brightness-95 disabled:opacity-60"
+              >
+                <Bell size={14} />
+                {sendingPush ? "Sending..." : "Send Push Notification"}
+              </button>
+            </form>
+
+            <div className="rounded-3xl border border-[#eee8f3] bg-white p-6 shadow-sm">
+              <div className="mb-4 flex items-center justify-between">
+                <h2 className="font-display text-lg font-extrabold text-ink">
+                  Sent Push Broadcasts
+                </h2>
+                <span className="rounded-full bg-[#f3ebff] px-2.5 py-1 text-[11px] font-extrabold text-vibe">
+                  {pushList.length} total
+                </span>
+              </div>
+              {pushList.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-[#dfd6e8] bg-[#fbf9fd] p-8 text-center text-xs text-[#777]">
+                  No push notifications sent yet.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {pushList.map((n) => (
+                    <div
+                      key={n.id}
+                      className="flex items-start gap-3.5 rounded-2xl border border-[#eee8f3] bg-[#fbf9fd] p-4"
+                    >
+                      {n.image_url ? (
+                        <img
+                          src={n.image_url}
+                          alt=""
+                          className="h-14 w-14 shrink-0 rounded-xl border border-[#e4dce9] object-cover"
+                        />
+                      ) : (
+                        <div className="grid h-14 w-14 shrink-0 place-items-center rounded-xl bg-[#f3ebff] text-vibe">
+                          <Bell size={20} />
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-start justify-between gap-2">
+                          <p className="text-sm font-extrabold text-ink">{n.title}</p>
+                          <button
+                            type="button"
+                            onClick={() => handleDeletePush(n.id)}
+                            className="rounded-lg border border-red-100 bg-white px-2.5 py-1 text-[10px] font-extrabold text-red-600 transition hover:bg-red-50"
+                          >
+                            Delete
+                          </button>
+                        </div>
+                        {n.body && (
+                          <p className="mt-1 text-xs leading-5 text-[#555]">{n.body}</p>
+                        )}
+                        <div className="mt-2 flex flex-wrap items-center gap-3 text-[10px] font-bold text-[#888]">
+                          <span>{n.read_count || 0} read</span>
+                          {n.link_url && <span className="truncate text-vibe">{n.link_url}</span>}
+                          <span>
+                            {new Date(n.created_at).toLocaleDateString("en-PK", {
+                              day: "numeric",
+                              month: "short",
+                              year: "numeric",
+                            })}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {tab === "messages" && (() => {
+          const unansweredCount = questions.filter((q) => !q.answer).length;
+          const filtered = questions.filter((q) => {
+            if (messageFilter === "unanswered") return !q.answer && q.status !== "hidden";
+            if (messageFilter === "answered") return Boolean(q.answer) && q.status !== "hidden";
+            if (messageFilter === "hidden") return q.status === "hidden";
+            return true;
+          });
+          const slug = (name) =>
+            String(name || "product").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+          return (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#eee8f3] bg-white p-5">
+                <div>
+                  <h2 className="flex items-center gap-2 font-display text-xl font-extrabold">
+                    <MessageSquare size={18} className="text-vibe" />
+                    Customer Messages &amp; Questions
+                  </h2>
+                  <p className="mt-0.5 text-xs text-[#68636e]">
+                    {unansweredCount} unanswered · {questions.length} total product question{questions.length === 1 ? "" : "s"}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    ["all", `All (${questions.length})`],
+                    ["unanswered", `Unanswered (${questions.filter((q) => !q.answer && q.status !== "hidden").length})`],
+                    ["answered", `Answered (${questions.filter((q) => Boolean(q.answer) && q.status !== "hidden").length})`],
+                    ["hidden", `Hidden (${questions.filter((q) => q.status === "hidden").length})`],
+                  ].map(([k, lbl]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => setMessageFilter(k)}
+                      className={`rounded-full px-3 py-1.5 text-[11px] font-extrabold transition ${
+                        messageFilter === k
+                          ? "bg-vibe text-white"
+                          : "bg-[#f6f1fb] text-[#5c5663] hover:text-ink"
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {filtered.length === 0 ? (
+                <div className="rounded-2xl border border-[#eee8f3] bg-white p-10 text-center text-xs text-[#777]">
+                  No messages found for this filter.
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {filtered.map((q) => (
                     <div
                       key={q.id}
-                      className="rounded-xl border border-[#eee8f3] bg-[#fbf9fd] p-3.5 text-xs"
+                      className={`rounded-2xl border bg-white p-5 shadow-2xs transition ${
+                        !q.answer && q.status !== "hidden"
+                          ? "border-vibe/40 ring-1 ring-vibe/10"
+                          : "border-[#eee8f3]"
+                      }`}
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <b className="text-ink">{q.product_name}</b>
+                      {/* Product Context Header */}
+                      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#f1ebf7] pb-3.5">
+                        <Link
+                          to={`/product/${slug(q.product_name)}-${q.product_id}`}
+                          className="flex items-center gap-3 hover:opacity-85"
+                        >
+                          <div
+                            className={`grid h-12 w-12 shrink-0 place-items-center overflow-hidden rounded-xl ${
+                              q.product_color || "bg-[#F1E7FF]"
+                            }`}
+                          >
+                            {q.product_image_url ? (
+                              <img
+                                src={q.product_image_url}
+                                alt={q.product_name}
+                                className="h-full w-full object-contain p-1"
+                              />
+                            ) : (
+                              <span className="text-2xl">{q.product_emoji || "✨"}</span>
+                            )}
+                          </div>
+                          <div>
+                            <p className="font-display text-sm font-extrabold text-ink">
+                              {q.product_name}
+                            </p>
+                            <p className="text-[11px] text-[#777]">
+                              {q.product_sku ? `SKU: ${q.product_sku} · ` : ""}Product #{q.product_id}
+                            </p>
+                          </div>
+                        </Link>
                         <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold uppercase ${
+                          className={`rounded-full px-2.5 py-1 text-[10px] font-extrabold uppercase ${
                             q.status === "hidden"
                               ? "bg-rose-50 text-rose-700"
                               : q.answer
@@ -2519,57 +2849,80 @@ export function AdminDashboard() {
                               : "bg-amber-50 text-amber-700"
                           }`}
                         >
-                          {q.status === "hidden" ? "hidden" : q.answer ? "answered" : "unanswered"}
+                          {q.status === "hidden" ? "Hidden" : q.answer ? "Answered" : "Needs Reply"}
                         </span>
                       </div>
-                      <p className="mt-1.5 font-semibold text-ink">Q: {q.question}</p>
-                      <p className="mt-0.5 text-[10px] text-[#777]">
-                        {q.asker_name} · {q.created_at}
-                      </p>
-                      <textarea
-                        rows={2}
-                        value={answerDrafts[q.id] !== undefined ? answerDrafts[q.id] : q.answer || ""}
-                        onChange={(e) =>
-                          setAnswerDrafts((prev) => ({ ...prev, [q.id]: e.target.value }))
-                        }
-                        placeholder="Write your reply to show on the product page..."
-                        className="mt-2.5 w-full rounded-lg border border-[#e8e1ee] bg-white px-3 py-2 text-xs outline-none focus:border-vibe"
-                      />
-                      <div className="mt-2 flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handleSaveQuestionAnswer(q)}
-                          className="rounded-lg bg-vibe px-3 py-1.5 text-[10px] font-extrabold text-white transition hover:bg-indigo"
-                        >
-                          SAVE REPLY
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleSaveQuestionAnswer(
-                              q,
-                              q.status === "hidden" ? "published" : "hidden"
-                            )
+
+                      {/* Sender + Question Body */}
+                      <div className="mt-3.5 rounded-xl bg-[#fbf9fd] p-4">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <b className="text-ink">{q.asker_name}</b>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold uppercase ${
+                              q.is_registered
+                                ? "bg-[#efe4ff] text-vibe"
+                                : "bg-gray-100 text-[#68636e]"
+                            }`}
+                          >
+                            {q.is_registered ? "Registered User" : "Guest"}
+                          </span>
+                          {q.asker_email && (
+                            <span className="text-[11px] text-[#68636e]">{q.asker_email}</span>
+                          )}
+                          <span className="ml-auto text-[11px] text-[#8a8293]">
+                            {q.created_at}
+                          </span>
+                        </div>
+                        <p className="mt-2 text-sm leading-6 text-ink">{q.question}</p>
+                      </div>
+
+                      {/* Admin Reply Composer */}
+                      <div className="mt-3.5">
+                        <textarea
+                          rows={2}
+                          value={answerDrafts[q.id] !== undefined ? answerDrafts[q.id] : q.answer || ""}
+                          onChange={(e) =>
+                            setAnswerDrafts((prev) => ({ ...prev, [q.id]: e.target.value }))
                           }
-                          className="rounded-lg border border-[#e8e1ee] bg-white px-3 py-1.5 text-[10px] font-extrabold text-[#5c5663]"
-                        >
-                          {q.status === "hidden" ? "PUBLISH" : "HIDE"}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteQuestion(q.id)}
-                          className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-[10px] font-extrabold text-rose-700"
-                        >
-                          DELETE
-                        </button>
+                          placeholder="Write your reply — this will show directly under this question on the product page..."
+                          className="w-full rounded-xl border border-[#e8e1ee] bg-white px-3.5 py-2.5 text-xs outline-none focus:border-vibe"
+                        />
+                        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleSaveQuestionAnswer(q)}
+                            className="rounded-lg bg-vibe px-4 py-2 text-[11px] font-extrabold text-white transition hover:bg-indigo"
+                          >
+                            {q.answer ? "UPDATE REPLY" : "SEND REPLY"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleSaveQuestionAnswer(
+                                q,
+                                q.status === "hidden" ? "published" : "hidden"
+                              )
+                            }
+                            className="rounded-lg border border-[#e8e1ee] bg-white px-3.5 py-2 text-[11px] font-extrabold text-[#5c5663] transition hover:border-vibe"
+                          >
+                            {q.status === "hidden" ? "PUBLISH" : "HIDE"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteQuestion(q.id)}
+                            className="ml-auto rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-[11px] font-extrabold text-rose-700 transition hover:bg-rose-600 hover:text-white"
+                          >
+                            DELETE
+                          </button>
+                        </div>
                       </div>
                     </div>
                   ))}
                 </div>
-              </div>
+              )}
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* ================= REQUESTS & SHIPPING RATES TAB ================= */}
         {tab === "shipping" && (
@@ -3672,6 +4025,64 @@ export function AdminDashboard() {
                     })
                   }
                 />
+              </div>
+
+              <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-black uppercase tracking-wider text-slate-700">
+                    SEO &amp; AI Search Metadata (Optional)
+                  </p>
+                  <span className="text-[10px] font-bold text-slate-400">
+                    Google, Gemini, ChatGPT &amp; Claude catalogs
+                  </span>
+                </div>
+                <div className="grid gap-3 md:grid-cols-2">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      Meta Title <span className="text-slate-400 font-normal">(max 160)</span>
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={160}
+                      value={editingProduct.meta_title || ""}
+                      onChange={(e) =>
+                        setEditingProduct((prev) => ({ ...prev, meta_title: e.target.value }))
+                      }
+                      placeholder={`${editingProduct.name || "Product Name"} — Buy Online at Vibe It`}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium outline-none focus:border-slate-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      Meta Keywords <span className="text-slate-400 font-normal">(comma-separated)</span>
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={400}
+                      value={editingProduct.meta_keywords || ""}
+                      onChange={(e) =>
+                        setEditingProduct((prev) => ({ ...prev, meta_keywords: e.target.value }))
+                      }
+                      placeholder="desk lamp, rechargeable lamp, pakistan, vibeit.pk"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium outline-none focus:border-slate-400"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                    Meta Description <span className="text-slate-400 font-normal">(max 320)</span>
+                  </label>
+                  <textarea
+                    rows={2}
+                    maxLength={320}
+                    value={editingProduct.meta_description || ""}
+                    onChange={(e) =>
+                      setEditingProduct((prev) => ({ ...prev, meta_description: e.target.value }))
+                    }
+                    placeholder="Concise plain-text summary for search snippets and AI shopping assistants."
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium outline-none focus:border-slate-400"
+                  />
+                </div>
               </div>
 
               <div className="flex flex-wrap gap-5 text-xs font-bold">
