@@ -7,7 +7,6 @@ services:
       POSTGRES_PASSWORD: ${PGPASSWORD:?PGPASSWORD is required}
     volumes:
       - vibe_pg_data:/var/lib/postgresql/data
-    user: "999:999"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U vibe -d vibe_pk"]
       interval: 5s
