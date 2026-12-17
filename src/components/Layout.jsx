@@ -295,7 +295,7 @@ export function Header() {
                   to="/"
                   className="font-display text-[30px] font-extrabold tracking-[-2.5px] text-vibe sm:text-[34px]"
                 >
-                  vibe<span className="text-indigo">.</span>
+                  <BrandLogo variant="color" className="h-8 w-auto sm:h-9" />
                 </Link>
                 <span className="whitespace-nowrap rounded-lg border border-vibe/25 bg-[#f3ebff] px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-vibe sm:text-[11px]">
                   Admin Panel
