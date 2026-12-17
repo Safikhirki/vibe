@@ -1,3 +1,4 @@
+import { PAKISTAN_CITIES } from "../constants/pakistanCities";
 import { useEffect, useState } from "react";
 import {
   Link,
@@ -804,13 +805,21 @@ export function AccountPage() {
               </label>
               <label className="block text-xs font-bold">
                 City
-                <input
-                  maxLength={80}
-                  value={profileForm.city}
+                <select
+                  value={profileForm.city || ""}
                   onChange={(e) => setProfileForm({ ...profileForm, city: e.target.value })}
-                  placeholder="Karachi / Lahore / Islamabad"
-                  className="mt-1 w-full rounded-lg border border-[#e8e1ee] px-3 py-2.5 text-sm font-normal outline-none focus:border-vibe"
-                />
+                  className="mt-1 w-full rounded-lg border border-[#e8e1ee] bg-white px-3 py-2.5 text-sm font-normal outline-none focus:border-vibe"
+                >
+                  <option value="">Select city</option>
+                  {(profileForm.city && !PAKISTAN_CITIES.includes(profileForm.city)
+                    ? [profileForm.city, ...PAKISTAN_CITIES]
+                    : PAKISTAN_CITIES
+                  ).map((city) => (
+                    <option key={city} value={city}>
+                      {city}
+                    </option>
+                  ))}
+                </select>
               </label>
               <label className="block text-xs font-bold">
                 House #

@@ -1,3 +1,4 @@
+import { PAKISTAN_CITIES } from "../constants/pakistanCities";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams , useLocation } from "react-router-dom";
 import {
@@ -2769,37 +2770,7 @@ export function Checkout() {
                   className="mt-2 w-full rounded-lg border border-[#e8e1ee] bg-white px-4 py-3 text-sm font-normal outline-none focus:border-vibe"
                 >
                   {(() => {
-                    const cities = [
-                      "Abbottabad", "Ahmadpur East", "Ali Pur", "Arifwala", "Attock",
-                      "Badin", "Bagh", "Bahawalnagar", "Bahawalpur", "Bannu", "Battagram",
-                      "Bhakkar", "Bhalwal", "Bhimber", "Burewala",
-                      "Chakwal", "Chaman", "Charsadda", "Chichawatni", "Chilas", "Chiniot", "Chishtian", "Chitral",
-                      "Dadu", "Daska", "Dera Ghazi Khan", "Dera Ismail Khan", "Dina", "Dipalpur",
-                      "Faisalabad", "Fateh Jang",
-                      "Ghotki", "Gilgit", "Gojra", "Gujar Khan", "Gujranwala", "Gujrat", "Gwadar",
-                      "Hafizabad", "Hangu", "Haripur", "Haroonabad", "Hasilpur", "Haveli Lakha", "Hub", "Hunza", "Hyderabad",
-                      "Islamabad",
-                      "Jacobabad", "Jampur", "Jaranwala", "Jauharabad", "Jhang", "Jhelum",
-                      "Kabirwala", "Kamalia", "Kamoke", "Kandhkot", "Karachi", "Karak", "Kasur", "Khairpur",
-                      "Khanewal", "Khanpur", "Kharian", "Khushab", "Khuzdar", "Kohat", "Kot Addu", "Kotli", "Kundian",
-                      "Lahore", "Lakki Marwat", "Larkana", "Layyah", "Lodhran", "Loralai",
-                      "Mailsi", "Malakand", "Mandi Bahauddin", "Mansehra", "Mardan", "Matiari", "Mian Channu",
-                      "Mianwali", "Mingora", "Mirpur", "Mirpur Khas", "Moro", "Multan", "Muridke", "Murree", "Muzaffarabad", "Muzaffargarh",
-                      "Nankana Sahib", "Narowal", "Nawabshah", "Nowshera",
-                      "Okara",
-                      "Pakpattan", "Pano Aqil", "Pattoki", "Peshawar", "Phalia",
-                      "Quetta",
-                      "Rahim Yar Khan", "Rajanpur", "Rawalakot", "Rawalpindi", "Renala Khurd", "Risalpur",
-                      "Sadiqabad", "Sahiwal", "Sambrial", "Samundri", "Sanghar", "Sargodha", "Shahdadkot",
-                      "Shahdadpur", "Shakargarh", "Sheikhupura", "Shikarpur", "Sialkot", "Sibi", "Skardu",
-                      "Sohawa", "Sujawal", "Sukkur", "Swabi", "Swat",
-                      "Talagang", "Tando Adam", "Tando Allahyar", "Tando Muhammad Khan", "Taxila", "Thatta",
-                      "Toba Tek Singh", "Turbat",
-                      "Umerkot",
-                      "Vehari",
-                      "Wah Cantt", "Wazirabad",
-                      "Zhob", "Ziarat",
-                    ];
+                    const cities = PAKISTAN_CITIES;
                     const list =
                       form.city && !cities.includes(form.city)
                         ? [form.city, ...cities]
