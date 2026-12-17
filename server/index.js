@@ -18,6 +18,8 @@ import {
   redeemPromo,
   formatPromoRow,
   loadPromoRestrictions,
+  recordOrderStatusEvent,
+  loadOrderTimelines,
   invalidateCatalogCache,
   formatProductRow,
   formatUserRow,
@@ -1963,6 +1965,13 @@ app.post(
         ]
       );
       const createdOrder = orderRes.rows[0];
+      await recordOrderStatusEvent(client, {
+        orderId: createdOrder.id,
+        status: createdOrder.status || "pending",
+        note: "Order placed",
+        actorType: verifiedUser ? "customer" : "system",
+        actorId: verifiedUser?.id || null,
+      });
 
       // 3. Bulk-insert all order_items (saving purchase-time unit_price & variant_id) in ONE query
       const insertedItemsRes = await client.query(
@@ -2081,7 +2090,13 @@ app.get(
          ORDER BY o.id DESC`,
         [req.user.id, req.user.email, Boolean(req.user.email_verified)]
       );
-      res.json({ orders: rows.map(formatOrderRow) });
+      const timelines = await loadOrderTimelines(pool, rows.map((r) => r.id));
+      res.json({
+        orders: rows.map((r) => ({
+          ...formatOrderRow(r),
+          timeline: timelines.get(r.id) || [],
+        })),
+      });
     } catch (err) {
       sendRouteError(req, res, "orders_mine", err, "Failed to load order history.");
     }
@@ -2132,7 +2147,13 @@ app.get(
         return res.status(404).json({ error: notFoundMsg });
       }
 
-      res.json({ order: formatTrackedOrderRow(row) });
+      const timelines = await loadOrderTimelines(pool, [row.id]);
+      res.json({
+        order: {
+          ...formatTrackedOrderRow(row),
+          timeline: timelines.get(row.id) || [],
+        },
+      });
     } catch (err) {
       sendRouteError(req, res, "orders_track", err, "Could not look up order status.");
     }
@@ -2435,6 +2456,12 @@ async function processVerifiedGatewayPayment(client, { gateway, orderNumber, eve
       `UPDATE orders SET status = 'confirmed', updated_at = NOW() WHERE id = $1`,
       [order.id]
     );
+    await recordOrderStatusEvent(client, {
+      orderId: order.id,
+      status: "confirmed",
+      note: `Payment confirmed via ${gateway}`,
+      actorType: "webhook",
+    });
   }
 
   return { updated: true, orderId: order.id };
@@ -2719,6 +2746,14 @@ app.post(
          WHERE id = $2`,
         [reason || "Cancelled by customer", locked.id]
       );
+
+      await recordOrderStatusEvent(client, {
+        orderId: locked.id,
+        status: "cancelled",
+        note: reason || "Cancelled by customer",
+        actorType: "customer",
+        actorId: locked.user_id || null,
+      });
 
       await client.query("COMMIT");
       invalidateCatalogCache();
@@ -3624,6 +3659,28 @@ app.patch(
         changes.tracking_number = nextTrackingNumber;
       }
 
+      const trackingChanged =
+        nextCourierName !== (order.courier_name || "") ||
+        nextTrackingNumber !== (order.tracking_number || "");
+      const statusNote = String(body.status_note || "").trim();
+      if (prevStatus !== nextStatus || trackingChanged || statusNote) {
+        const defaultNote =
+          prevStatus !== nextStatus
+            ? `Status updated to ${nextStatus}`
+            : trackingChanged
+              ? `Tracking updated (${[nextCourierName, nextTrackingNumber].filter(Boolean).join(" · ")})`
+              : "Order note added";
+        await recordOrderStatusEvent(client, {
+          orderId: id,
+          status: nextStatus,
+          note: statusNote || defaultNote,
+          courierName: nextCourierName,
+          trackingNumber: nextTrackingNumber,
+          actorType: "admin",
+          actorId: req.user?.id || null,
+        });
+      }
+
       await recordAuditLog(client, {
         admin: req.user,
         ip: req.ip,
@@ -3747,6 +3804,13 @@ app.patch(
              WHERE id = $2`,
             [orderReq.reason, orderReq.order_id]
           );
+          await recordOrderStatusEvent(client, {
+            orderId: orderReq.order_id,
+            status: "cancelled",
+            note: orderReq.reason || "Cancellation request approved",
+            actorType: "admin",
+            actorId: req.user?.id || null,
+          });
         }
 
         if (orderReq.request_type === "refund" && status === "processed") {

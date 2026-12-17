@@ -1206,6 +1206,31 @@ export function TrackOrderPage() {
                 </div>
               </div>
             </div>
+
+            {Array.isArray(order.timeline) && order.timeline.length > 0 && (
+              <div className="mt-6 rounded-2xl border border-[#eee8f3] bg-white p-5">
+                <h4 className="mb-4 font-display text-sm font-bold">Order timeline</h4>
+                <ol className="space-y-3 border-l-2 border-[#eee8f3] pl-4">
+                  {order.timeline.map((ev, idx) => (
+                    <li key={ev.id || idx} className="relative text-xs">
+                      <span className="absolute -left-[23px] top-1 h-2.5 w-2.5 rounded-full bg-vibe" />
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <b className="uppercase text-ink">{ev.status}</b>
+                        <span className="text-[11px] text-[#8c8495]">
+                          {String(ev.created_at).slice(0, 19).replace("T", " ")}
+                        </span>
+                      </div>
+                      {ev.note && <p className="mt-0.5 text-[#5c5663]">{ev.note}</p>}
+                      {(ev.courier_name || ev.tracking_number) && (
+                        <p className="mt-0.5 text-[11px] text-vibe">
+                          {[ev.courier_name, ev.tracking_number].filter(Boolean).join(" · ")}
+                        </p>
+                      )}
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            )}
           </div>
         )}
       </main>

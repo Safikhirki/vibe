@@ -1330,6 +1330,60 @@ export async function calculateShippingFee(
   };
 }
 
+export async function recordOrderStatusEvent(
+  client,
+  {
+    orderId,
+    status,
+    note = "",
+    courierName = "",
+    trackingNumber = "",
+    actorType = "system",
+    actorId = null,
+  }
+) {
+  await client.query(
+    `INSERT INTO order_status_history (
+       order_id, status, note, courier_name, tracking_number, actor_type, actor_id
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    [
+      orderId,
+      status,
+      String(note || "").trim().slice(0, 300),
+      String(courierName || "").trim().slice(0, 80),
+      String(trackingNumber || "").trim().slice(0, 120),
+      actorType,
+      actorId ?? null,
+    ]
+  );
+}
+
+export async function loadOrderTimelines(db, orderIds) {
+  const map = new Map();
+  if (!Array.isArray(orderIds) || orderIds.length === 0) return map;
+  const { rows } = await db.query(
+    `SELECT id, order_id, status, note, courier_name, tracking_number, actor_type, created_at
+     FROM order_status_history
+     WHERE order_id = ANY($1::int[])
+     ORDER BY created_at ASC, id ASC`,
+    [orderIds]
+  );
+  for (const r of rows) {
+    const list = map.get(r.order_id) || [];
+    list.push({
+      id: r.id,
+      status: r.status,
+      note: r.note || "",
+      courier_name: r.courier_name || "",
+      tracking_number: r.tracking_number || "",
+      actor_type: r.actor_type || "system",
+      created_at: r.created_at,
+    });
+    map.set(r.order_id, list);
+  }
+  return map;
+}
+
 export async function initDatabase() {
   await runMigrations();
   if (process.env.NODE_ENV === "production") {

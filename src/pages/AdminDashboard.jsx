@@ -1158,11 +1158,29 @@ export function AdminDashboard() {
                                       courier_name:
                                         prev[o.id]?.courier_name ?? o.courier_name ?? "",
                                       tracking_number: e.target.value,
+                                      status_note: prev[o.id]?.status_note ?? "",
                                     },
                                   }))
                                 }
                                 placeholder="Tracking #"
                                 className="w-40 rounded-lg border border-[#e8e1ee] bg-white px-2.5 py-1.5 text-[11px] outline-none focus:border-vibe"
+                              />
+                              <input
+                                value={courierDrafts[o.id]?.status_note ?? ""}
+                                onChange={(e) =>
+                                  setCourierDrafts((prev) => ({
+                                    ...prev,
+                                    [o.id]: {
+                                      courier_name:
+                                        prev[o.id]?.courier_name ?? o.courier_name ?? "",
+                                      tracking_number:
+                                        prev[o.id]?.tracking_number ?? o.tracking_number ?? "",
+                                      status_note: e.target.value,
+                                    },
+                                  }))
+                                }
+                                placeholder="Timeline note (optional)"
+                                className="w-48 rounded-lg border border-[#e8e1ee] bg-white px-2.5 py-1.5 text-[11px] outline-none focus:border-vibe"
                               />
                               <button
                                 type="button"
@@ -1174,8 +1192,15 @@ export function AdminDashboard() {
                                       body: {
                                         courier_name: d.courier_name ?? o.courier_name ?? "",
                                         tracking_number: d.tracking_number ?? o.tracking_number ?? "",
+                                        ...(d.status_note?.trim()
+                                          ? { status_note: d.status_note.trim() }
+                                          : {}),
                                       },
                                     });
+                                    setCourierDrafts((prev) => ({
+                                      ...prev,
+                                      [o.id]: { ...(prev[o.id] || {}), status_note: "" },
+                                    }));
                                     notify("Courier tracking saved.", "success");
                                     loadAll();
                                   } catch (err) {

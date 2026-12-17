@@ -628,6 +628,7 @@ export const updateOrderBodySchema = z
     courier_name: z.string().trim().max(80).optional(),
     tracking_number: z.string().trim().max(120).optional(),
     tracking_url: z.string().trim().max(500).optional(),
+    status_note: z.string().trim().max(300).optional(),
   })
   .strict()
   .refine(
@@ -636,7 +637,8 @@ export const updateOrderBodySchema = z
       b.payment_status !== undefined ||
       b.courier_name !== undefined ||
       b.tracking_number !== undefined ||
-      b.tracking_url !== undefined,
+      b.tracking_url !== undefined ||
+      b.status_note !== undefined,
     {
       message: "Provide status, payment_status, or courier details to update.",
     }
