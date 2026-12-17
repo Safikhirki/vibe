@@ -1624,12 +1624,22 @@ export function AdminDashboard() {
                         <b>
                           {r.product_name} · {"★".repeat(r.rating)}
                         </b>
-                        <span className="rounded-full bg-[#f8f4fc] px-2 py-0.5 text-[10px] font-extrabold">
-                          {r.status.toUpperCase()}
-                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {Number(r.report_count) > 0 && (
+                            <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-extrabold text-rose-700">
+                              {r.report_count} REPORT{Number(r.report_count) === 1 ? "" : "S"}
+                            </span>
+                          )}
+                          <span className="rounded-full bg-[#f8f4fc] px-2 py-0.5 text-[10px] font-extrabold">
+                            {r.status.toUpperCase()}
+                          </span>
+                        </div>
                       </div>
+                      {r.title && <p className="mt-1 font-bold text-ink">{r.title}</p>}
                       <p className="mt-1 text-[#5c5663]">{r.comment}</p>
-                      <p className="mt-1 text-[11px] text-[#999]">— {r.user_name}, {r.city}</p>
+                      <p className="mt-1 text-[11px] text-[#999]">
+                        — {r.user_name}, {r.city} · Helpful: {r.helpful_count || 0}
+                      </p>
                       <div className="mt-2 flex gap-2">
                         {r.status !== "approved" && (
                           <button

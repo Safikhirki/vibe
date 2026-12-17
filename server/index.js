@@ -136,6 +136,8 @@ import {
   twoFactorDisableBodySchema,
   productsQuerySchema,
   createReviewBodySchema,
+  reviewVoteBodySchema,
+  reviewReportBodySchema,
   validatePromoBodySchema,
   newsletterBodySchema,
   createOrderBodySchema,
@@ -1200,22 +1202,39 @@ app.get(
   }
 );
 
-async function loadApprovedReviews(clientOrPool, productId) {
+function buildRatingBreakdown(reviews) {
+  const counts = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
+  for (const r of reviews || []) {
+    const k = Math.min(5, Math.max(1, Math.round(Number(r.rating || 0))));
+    if (counts[k] !== undefined) counts[k] += 1;
+  }
+  const total = reviews ? reviews.length : 0;
+  return { total, counts };
+}
+
+async function loadApprovedReviews(clientOrPool, productId, viewerUserId = null) {
   const { rows } = await clientOrPool.query(
-    `SELECT id, user_name, city, rating, comment, verified_purchase, created_at
-     FROM reviews
-     WHERE product_id = $1 AND status = 'approved'
-     ORDER BY created_at DESC, id DESC
+    `SELECT r.id, r.user_name, r.city, r.rating, r.title, r.comment,
+            r.verified_purchase, r.helpful_count, r.created_at,
+            rv.vote AS user_vote
+     FROM reviews r
+     LEFT JOIN review_votes rv
+       ON rv.review_id = r.id AND rv.user_id = $2
+     WHERE r.product_id = $1 AND r.status = 'approved'
+     ORDER BY r.created_at DESC, r.id DESC
      LIMIT 100`,
-    [productId]
+    [productId, viewerUserId]
   );
   return rows.map((r) => ({
     id: r.id,
     user_name: r.user_name,
     city: r.city,
     rating: r.rating,
+    title: r.title || "",
     comment: r.comment,
     verified_purchase: r.verified_purchase,
+    helpful_count: Number(r.helpful_count || 0),
+    user_vote: r.user_vote != null ? Number(r.user_vote) : 0,
     created_at: new Date(r.created_at).toISOString().slice(0, 10),
   }));
 }
@@ -1239,9 +1258,12 @@ app.get(
           return res.status(404).json({ error: "Product not found." });
         }
       }
+      const viewer = await resolveAuthenticatedUser(req);
+      const approvedReviews = await loadApprovedReviews(pool, id, viewer?.id || null);
       res.json({
         product,
-        reviews: await loadApprovedReviews(pool, id),
+        reviews: approvedReviews,
+        rating_breakdown: buildRatingBreakdown(approvedReviews),
         related_products: await getRelatedProducts(pool, product, 4),
       });
     } catch (err) {
@@ -1344,7 +1366,7 @@ app.post(
   async (req, res) => {
     try {
       const { id } = req.validated.params;
-      const { rating, comment } = req.validated.body;
+      const { rating, title, comment } = req.validated.body;
 
       const product = await getProductById(pool, id);
       if (!product || product.status !== "active") {
@@ -1376,9 +1398,9 @@ app.post(
       try {
         await pool.query(
           `INSERT INTO reviews
-             (product_id, user_id, order_id, user_name, city, rating, comment, status, verified_purchase)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE)`,
-          [id, req.user.id, orderId, displayName, city, rating, comment, status]
+             (product_id, user_id, order_id, user_name, city, rating, title, comment, status, verified_purchase)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, TRUE)`,
+          [id, req.user.id, orderId, displayName, city, rating, String(title || "").trim(), comment, status]
         );
       } catch (err) {
         if (err?.code === "23505") {
@@ -1388,13 +1410,112 @@ app.post(
       }
 
       invalidateCatalogCache();
+      const updatedReviews = await loadApprovedReviews(pool, id, req.user.id);
       res.status(201).json({
         pending: status === "pending",
         product: await getProductById(pool, id),
-        reviews: await loadApprovedReviews(pool, id),
+        reviews: updatedReviews,
+        rating_breakdown: buildRatingBreakdown(updatedReviews),
       });
     } catch (err) {
       sendRouteError(req, res, "product_review_create", err, "Failed to post review.");
+    }
+  }
+);
+
+app.post(
+  "/api/reviews/:id/vote",
+  reviewIpLimiter,
+  requireAuth,
+  validate({ params: idParamSchema, body: reviewVoteBodySchema }),
+  async (req, res) => {
+    const client = await pool.connect();
+    try {
+      const { id } = req.validated.params;
+      const { vote } = req.validated.body;
+      await client.query("BEGIN");
+
+      const revRes = await client.query(
+        "SELECT id, status FROM reviews WHERE id = $1 FOR UPDATE",
+        [id]
+      );
+      if (!revRes.rows.length || revRes.rows[0].status !== "approved") {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ error: "Review not found." });
+      }
+
+      const existing = await client.query(
+        "SELECT vote FROM review_votes WHERE review_id = $1 AND user_id = $2",
+        [id, req.user.id]
+      );
+
+      let userVote = vote;
+      if (existing.rows.length && Number(existing.rows[0].vote) === vote) {
+        await client.query(
+          "DELETE FROM review_votes WHERE review_id = $1 AND user_id = $2",
+          [id, req.user.id]
+        );
+        userVote = 0;
+      } else {
+        await client.query(
+          `INSERT INTO review_votes (review_id, user_id, vote)
+           VALUES ($1, $2, $3)
+           ON CONFLICT (review_id, user_id)
+           DO UPDATE SET vote = EXCLUDED.vote, created_at = NOW()`,
+          [id, req.user.id, vote]
+        );
+      }
+
+      const countRes = await client.query(
+        "SELECT COUNT(*)::int AS cnt FROM review_votes WHERE review_id = $1 AND vote = 1",
+        [id]
+      );
+      const helpfulCount = countRes.rows[0]?.cnt || 0;
+      await client.query(
+        "UPDATE reviews SET helpful_count = $2, updated_at = NOW() WHERE id = $1",
+        [id, helpfulCount]
+      );
+
+      await client.query("COMMIT");
+      res.json({ review_id: id, helpful_count: helpfulCount, user_vote: userVote });
+    } catch (err) {
+      await client.query("ROLLBACK");
+      sendRouteError(req, res, "review_vote", err, "Could not record vote.");
+    } finally {
+      client.release();
+    }
+  }
+);
+
+app.post(
+  "/api/reviews/:id/report",
+  reviewIpLimiter,
+  requireAuth,
+  validate({ params: idParamSchema, body: reviewReportBodySchema }),
+  async (req, res) => {
+    try {
+      const { id } = req.validated.params;
+      const { reason } = req.validated.body;
+
+      const revRes = await pool.query(
+        "SELECT id, status FROM reviews WHERE id = $1",
+        [id]
+      );
+      if (!revRes.rows.length || revRes.rows[0].status !== "approved") {
+        return res.status(404).json({ error: "Review not found." });
+      }
+
+      await pool.query(
+        `INSERT INTO review_reports (review_id, user_id, reason, status)
+         VALUES ($1, $2, $3, 'open')
+         ON CONFLICT (review_id, user_id)
+         DO UPDATE SET reason = EXCLUDED.reason, status = 'open', created_at = NOW()`,
+        [id, req.user.id, reason]
+      );
+
+      res.status(201).json({ ok: true, message: "Report submitted for review." });
+    } catch (err) {
+      sendRouteError(req, res, "review_report", err, "Could not report review.");
     }
   }
 );
@@ -4370,10 +4491,14 @@ app.get(
       const status = req.validated.query.status || "";
       const { rows } = await pool.query(
         `SELECT r.id, r.product_id, p.name AS product_name, r.user_name, r.city,
-                r.rating, r.comment, r.status, r.verified_purchase, r.created_at
+                r.rating, r.title, r.comment, r.status, r.verified_purchase,
+                r.helpful_count, r.created_at,
+                (SELECT COUNT(*)::int FROM review_reports rr WHERE rr.review_id = r.id AND rr.status = 'open') AS report_count
          FROM reviews r JOIN products p ON p.id = r.product_id
          WHERE ($1 = '' OR r.status = $1)
-         ORDER BY (r.status = 'pending') DESC, r.created_at DESC, r.id DESC
+         ORDER BY (r.status = 'pending') DESC,
+                  (SELECT COUNT(*) FROM review_reports rr WHERE rr.review_id = r.id AND rr.status = 'open') DESC,
+                  r.created_at DESC, r.id DESC
          LIMIT 500`,
         [status]
       );

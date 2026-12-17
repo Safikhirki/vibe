@@ -212,11 +212,33 @@ export const createReviewBodySchema = z
       .int("Rating must be a whole number.")
       .min(1, "Rating must be at least 1.")
       .max(5, "Rating cannot exceed 5."),
+    title: z
+      .string()
+      .trim()
+      .max(120, "Review title cannot exceed 120 characters.")
+      .optional()
+      .default(""),
     comment: z
       .string({ message: "Please enter your review comment." })
       .trim()
       .min(2, "Please enter a review comment.")
       .max(1000, "Review comment cannot exceed 1000 characters."),
+  })
+  .strict();
+
+export const reviewVoteBodySchema = z
+  .object({
+    vote: z.union([z.literal(1), z.literal(-1)]).optional().default(1),
+  })
+  .strict();
+
+export const reviewReportBodySchema = z
+  .object({
+    reason: z
+      .string({ message: "Please provide a reason for reporting this review." })
+      .trim()
+      .min(3, "Please provide a short reason (at least 3 characters).")
+      .max(300, "Reason cannot exceed 300 characters."),
   })
   .strict();
 

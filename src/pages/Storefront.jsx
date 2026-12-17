@@ -12,6 +12,8 @@ import {
   Tag,
   CheckCircle2,
   PackageCheck,
+  ThumbsUp,
+  Flag,
 } from "lucide-react";
 
 export function productPath(product) {
@@ -461,7 +463,9 @@ export function ProductDetail() {
   const [loading, setLoading] = useState(true);
   const [qty, setQty] = useState(1);
 
-  const [reviewForm, setReviewForm] = useState({ rating: 5, comment: "" });
+  const [reviewForm, setReviewForm] = useState({ rating: 5, title: "", comment: "" });
+  const [reviewSort, setReviewSort] = useState("newest");
+  const [reviewFilterStar, setReviewFilterStar] = useState(0);
   const [eligibility, setEligibility] = useState(null);
   const [submittingReview, setSubmittingReview] = useState(false);
 
@@ -521,7 +525,7 @@ export function ProductDetail() {
       });
       setDetail(data.product);
       setReviews(data.reviews || []);
-      setReviewForm({ rating: 5, comment: "" });
+      setReviewForm({ rating: 5, title: "", comment: "" });
       setEligibility({ can_review: false, already_reviewed: true, purchased: true });
       refreshProducts();
       notify(
@@ -536,6 +540,55 @@ export function ProductDetail() {
       setSubmittingReview(false);
     }
   };
+
+  const handleVoteReview = async (reviewId) => {
+    if (!user) return notify("Please sign in to mark reviews as helpful.", "error");
+    try {
+      const data = await apiFetch(`/api/reviews/${reviewId}/vote`, {
+        method: "POST",
+        body: { vote: 1 },
+      });
+      setReviews((prev) =>
+        prev.map((r) =>
+          r.id === reviewId
+            ? { ...r, helpful_count: data.helpful_count, user_vote: data.user_vote }
+            : r
+        )
+      );
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
+
+  const handleReportReview = async (reviewId) => {
+    if (!user) return notify("Please sign in to report a review.", "error");
+    const reason = window.prompt("Why are you reporting this review? (e.g. spam, fake, offensive)");
+    if (!reason || reason.trim().length < 3) return;
+    try {
+      await apiFetch(`/api/reviews/${reviewId}/report`, {
+        method: "POST",
+        body: { reason: reason.trim() },
+      });
+      notify("Report submitted for moderation.", "success");
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
+
+  const ratingCounts = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
+  for (const r of reviews) {
+    const k = Math.min(5, Math.max(1, Math.round(Number(r.rating || 0))));
+    ratingCounts[k] += 1;
+  }
+  const displayedReviews = reviews
+    .filter((r) => reviewFilterStar === 0 || Number(r.rating) === reviewFilterStar)
+    .slice()
+    .sort((a, b) => {
+      if (reviewSort === "helpful") return (b.helpful_count || 0) - (a.helpful_count || 0);
+      if (reviewSort === "highest") return b.rating - a.rating;
+      if (reviewSort === "lowest") return a.rating - b.rating;
+      return String(b.created_at || "").localeCompare(String(a.created_at || ""));
+    });
 
   const canonicalUrl =
     typeof window !== "undefined" ? `${window.location.origin}${productPath(p)}` : productPath(p);
@@ -703,24 +756,118 @@ export function ProductDetail() {
               No reviews yet — be the first to review {p.name}!
             </p>
           ) : (
-            <div className="space-y-4">
-              {reviews.map((r) => (
-                <div key={r.id} className="rounded-2xl border border-[#eee8f3] bg-white p-5">
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <b className="text-sm">{r.user_name}</b>
-                      {r.city && <span className="ml-2 text-xs text-[#8c8495]">· {r.city}</span>}
-                    </div>
-                    <div className="flex items-center gap-0.5 text-amber-500">
-                      {Array.from({ length: r.rating }).map((_, idx) => (
-                        <Star key={idx} size={13} fill="currentColor" />
-                      ))}
-                    </div>
-                  </div>
-                  <p className="mt-2.5 text-sm leading-6 text-[#5c5663]">{r.comment}</p>
+            <>
+              <div className="mb-5 grid gap-4 rounded-2xl border border-[#eee8f3] bg-[#fbf9fd] p-5 sm:grid-cols-[130px_1fr]">
+                <div className="flex flex-col items-center justify-center border-b border-[#eee8f3] pb-3 sm:border-b-0 sm:border-r sm:pb-0 sm:pr-4">
+                  <b className="font-display text-4xl font-extrabold">{p.rating}</b>
+                  <span className="text-xs text-[#777]">{reviews.length} reviews</span>
                 </div>
-              ))}
-            </div>
+                <div className="space-y-1.5">
+                  {[5, 4, 3, 2, 1].map((star) => {
+                    const count = ratingCounts[star] || 0;
+                    const pct = reviews.length ? Math.round((count / reviews.length) * 100) : 0;
+                    return (
+                      <button
+                        key={star}
+                        type="button"
+                        onClick={() =>
+                          setReviewFilterStar((cur) => (cur === star ? 0 : star))
+                        }
+                        className="flex w-full items-center gap-2 text-left text-xs"
+                      >
+                        <span className="w-8 font-bold">{star}★</span>
+                        <div className="h-2 flex-1 overflow-hidden rounded-full bg-[#e8e1ee]">
+                          <div
+                            className="h-full rounded-full bg-amber-400"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                        <span className="w-8 text-right text-[#777]">{count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap gap-1.5">
+                  {[0, 5, 4, 3, 2, 1].map((s) => (
+                    <button
+                      key={s}
+                      type="button"
+                      onClick={() => setReviewFilterStar(s)}
+                      className={`rounded-full border px-3 py-1 text-[11px] font-bold ${
+                        reviewFilterStar === s
+                          ? "border-vibe bg-vibe text-white"
+                          : "border-[#e8e1ee] bg-white text-[#68636e]"
+                      }`}
+                    >
+                      {s === 0 ? "All" : `${s}★`}
+                    </button>
+                  ))}
+                </div>
+                <select
+                  value={reviewSort}
+                  onChange={(e) => setReviewSort(e.target.value)}
+                  className="rounded-lg border border-[#e8e1ee] bg-white px-3 py-1.5 text-xs outline-none focus:border-vibe"
+                >
+                  <option value="newest">Newest</option>
+                  <option value="helpful">Most Helpful</option>
+                  <option value="highest">Highest Rated</option>
+                  <option value="lowest">Lowest Rated</option>
+                </select>
+              </div>
+
+              <div className="space-y-4">
+                {displayedReviews.length === 0 ? (
+                  <p className="rounded-2xl border border-[#eee8f3] bg-[#fbf9fd] p-5 text-xs text-[#777]">
+                    No reviews match this star filter.
+                  </p>
+                ) : (
+                  displayedReviews.map((r) => (
+                    <div key={r.id} className="rounded-2xl border border-[#eee8f3] bg-white p-5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <b className="text-sm">{r.user_name}</b>
+                          {r.city && <span className="ml-2 text-xs text-[#8c8495]">· {r.city}</span>}
+                          {r.verified_purchase && (
+                            <span className="ml-2 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                              Verified
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-0.5 text-amber-500">
+                          {Array.from({ length: r.rating }).map((_, idx) => (
+                            <Star key={idx} size={13} fill="currentColor" />
+                          ))}
+                        </div>
+                      </div>
+                      {r.title && <h4 className="mt-2 text-sm font-bold text-ink">{r.title}</h4>}
+                      <p className="mt-1.5 text-sm leading-6 text-[#5c5663]">{r.comment}</p>
+                      <div className="mt-3 flex items-center gap-4 text-[11px] text-[#777]">
+                        <button
+                          type="button"
+                          onClick={() => handleVoteReview(r.id)}
+                          className={`inline-flex items-center gap-1 font-bold hover:text-vibe ${
+                            r.user_vote === 1 ? "text-vibe" : ""
+                          }`}
+                        >
+                          <ThumbsUp size={12} /> Helpful ({r.helpful_count || 0})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleReportReview(r.id)}
+                          className="inline-flex items-center gap-1 font-bold hover:text-rose-600"
+                        >
+                          <Flag size={12} /> Report
+                        </button>
+                        <span className="ml-auto">{r.created_at}</span>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </>
           )}
         </div>
 
@@ -769,6 +916,17 @@ export function ProductDetail() {
                 <option value={2}>★★☆☆☆ (2/5 — Fair)</option>
                 <option value={1}>★☆☆☆☆ (1/5 — Needs work)</option>
               </select>
+            </label>
+
+            <label className="mt-3 block text-xs font-bold">
+              Headline (optional)
+              <input
+                maxLength={120}
+                value={reviewForm.title}
+                onChange={(e) => setReviewForm({ ...reviewForm, title: e.target.value })}
+                placeholder="Quick summary of your experience"
+                className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] bg-white px-3 py-2.5 text-xs font-normal outline-none focus:border-vibe"
+              />
             </label>
 
             <label className="mt-3 block text-xs font-bold">
