@@ -781,7 +781,7 @@ export function AccountPage() {
             onSubmit={handleProfileSave}
             className="rounded-2xl border border-[#eee8f3] bg-white p-6"
           >
-            <h2 className="font-display text-lg font-bold">Saved delivery profile</h2>
+            <h2 className="font-display text-lg font-bold">Saved shipment profile</h2>
             <div className="mt-4 space-y-3">
               <label className="block text-xs font-bold">
                 Full name
