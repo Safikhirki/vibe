@@ -12,6 +12,8 @@ COPY package*.json ./
 RUN npm ci --omit=dev
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/server ./server
-COPY --from=build /app/data ./data
+RUN addgroup -S vibe && adduser -S vibe -G vibe \
+  && chown -R vibe:vibe /app
+USER vibe
 EXPOSE 3001
 CMD ["node", "server/index.js"]

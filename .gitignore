@@ -9,3 +9,7 @@ dist/
 
 # Local PostgreSQL cluster data & runtime state
 data/
+
+# Database backups
+backups/
+*.dump

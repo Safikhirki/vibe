@@ -52,3 +52,11 @@ A full-stack React + Tailwind CSS v4 + Express + **PostgreSQL** e-commerce platf
 - Structured request/error logging includes request IDs; optional Sentry DSNs are supported for server and browser.
 - Optional Google Analytics 4 is enabled by `VITE_GA_MEASUREMENT_ID`.
 - Run `npm run lint`, `npm test`, `npm run test:migrations` and `npm run build` for the available checks.
+
+## Production Docker runbook
+
+1. Copy `.env.example` to `.env`, set a strong `PGPASSWORD`, `VIBE_JWT_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `CORS_ORIGINS`, and `APP_BASE_URL`.
+2. Ensure Docker/Compose is installed and run `PGPASSWORD='...' docker compose build` (or export `PGPASSWORD` in the shell). The Compose file requires `PGPASSWORD`; it does not publish PostgreSQL's port.
+3. Start with `docker compose up -d`; the app runs as non-root and exposes port 3001. Run migrations with `docker compose exec app node server/migrate.js` if the deployment image does not initialize them automatically.
+4. Back up: `DATABASE_URL='...' BACKUP_RETENTION_DAYS=30 ./scripts/backup-db.sh`. Set `BACKUP_ENCRYPT_METHOD=gpg` plus `BACKUP_ENCRYPT_RECIPIENT`, or `BACKUP_ENCRYPT_METHOD=age` plus `AGE_RECIPIENT`, for encrypted backups.
+5. Restore (destructive): `DATABASE_URL='...' ./scripts/restore-db.sh --yes <backup.dump>` and verify the printed target database before continuing.

@@ -9,3 +9,11 @@ Repository-wide audit progress for numbered items. Items 1-6 and final self-audi
 - Deleted variants are skipped and never fall back to base product stock.
 - Read-only review SQL added: scripts/review-variant-stock.sql.
 - Tests: server/stock.test.js (ran: 2 passed).
+
+## Item 2 - Docker and deployment
+- Status: done (Docker run/build not run: docker executable unavailable).
+- Dockerfile removed ./data copy and runs as non-root.
+- .dockerignore and Compose hardening added; Postgres port unpublished, PGPASSWORD required, env_file used, app healthcheck added.
+- Backup scripts permissions, encryption and retention updated; restore requires --yes and prints target.
+- .env.example and README runbook updated.
+- Script syntax: sh -n passed. Docker/Compose build not run.
