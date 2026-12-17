@@ -176,6 +176,8 @@ export function AdminDashboard() {
     description: "",
   });
   const [reviews, setReviews] = useState([]);
+  const [questions, setQuestions] = useState([]);
+  const [answerDrafts, setAnswerDrafts] = useState({});
   const [orderRequests, setOrderRequests] = useState([]);
   const [shippingRates, setShippingRates] = useState([]);
   const [courierDrafts, setCourierDrafts] = useState({});
@@ -209,7 +211,7 @@ export function AdminDashboard() {
     if (user?.role !== "admin") return;
     setLoading(true);
     try {
-      const [s, o, p, c, pr, sub, al, rv, orq, sr, bk] = await Promise.all([
+      const [s, o, p, c, pr, sub, al, rv, orq, sr, bk, qs] = await Promise.all([
         apiFetch("/api/admin/stats"),
         apiFetch("/api/admin/orders"),
         apiFetch("/api/admin/products"),
@@ -221,6 +223,7 @@ export function AdminDashboard() {
         apiFetch("/api/admin/order-requests"),
         apiFetch("/api/admin/shipping-rates"),
         apiFetch("/api/admin/buckets"),
+        apiFetch("/api/admin/questions"),
       ]);
       setStats(s);
       setOrders(o.orders || []);
@@ -233,6 +236,7 @@ export function AdminDashboard() {
       setOrderRequests(orq.requests || []);
       setShippingRates(sr.rates || []);
       setBuckets(bk.buckets || []);
+      setQuestions(qs.questions || []);
     } catch (err) {
       notify(err.message, "error");
     } finally {
@@ -715,6 +719,39 @@ export function AdminDashboard() {
     try {
       await apiFetch(`/api/admin/reviews/${id}`, { method: "PATCH", body: { status } });
       notify(`Review ${status}`, "success");
+      loadAll();
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
+
+  const handleSaveQuestionAnswer = async (q, nextStatus) => {
+    const draft = answerDrafts[q.id] !== undefined ? answerDrafts[q.id] : q.answer || "";
+    try {
+      await apiFetch(`/api/admin/questions/${q.id}`, {
+        method: "PATCH",
+        body: {
+          answer: draft.trim(),
+          ...(nextStatus ? { status: nextStatus } : {}),
+        },
+      });
+      notify(nextStatus ? `Question marked ${nextStatus}` : "Reply saved!", "success");
+      setAnswerDrafts((prev) => {
+        const next = { ...prev };
+        delete next[q.id];
+        return next;
+      });
+      loadAll();
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
+
+  const handleDeleteQuestion = async (id) => {
+    if (!window.confirm("Delete this customer question permanently?")) return;
+    try {
+      await apiFetch(`/api/admin/questions/${id}`, { method: "DELETE" });
+      notify("Question deleted", "success");
       loadAll();
     } catch (err) {
       notify(err.message, "error");
@@ -2454,6 +2491,79 @@ export function AdminDashboard() {
                     >
                       {s.email}
                     </span>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-[#eee8f3] bg-white p-6">
+                <h3 className="font-display text-lg font-bold">
+                  Product Q&amp;A ({questions.filter((q) => !q.answer).length} unanswered)
+                </h3>
+                <div className="mt-4 space-y-3">
+                  {questions.length === 0 && (
+                    <p className="text-xs text-[#777]">No customer questions yet.</p>
+                  )}
+                  {questions.map((q) => (
+                    <div
+                      key={q.id}
+                      className="rounded-xl border border-[#eee8f3] bg-[#fbf9fd] p-3.5 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <b className="text-ink">{q.product_name}</b>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold uppercase ${
+                            q.status === "hidden"
+                              ? "bg-rose-50 text-rose-700"
+                              : q.answer
+                              ? "bg-emerald-50 text-emerald-700"
+                              : "bg-amber-50 text-amber-700"
+                          }`}
+                        >
+                          {q.status === "hidden" ? "hidden" : q.answer ? "answered" : "unanswered"}
+                        </span>
+                      </div>
+                      <p className="mt-1.5 font-semibold text-ink">Q: {q.question}</p>
+                      <p className="mt-0.5 text-[10px] text-[#777]">
+                        {q.asker_name} · {q.created_at}
+                      </p>
+                      <textarea
+                        rows={2}
+                        value={answerDrafts[q.id] !== undefined ? answerDrafts[q.id] : q.answer || ""}
+                        onChange={(e) =>
+                          setAnswerDrafts((prev) => ({ ...prev, [q.id]: e.target.value }))
+                        }
+                        placeholder="Write your reply to show on the product page..."
+                        className="mt-2.5 w-full rounded-lg border border-[#e8e1ee] bg-white px-3 py-2 text-xs outline-none focus:border-vibe"
+                      />
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleSaveQuestionAnswer(q)}
+                          className="rounded-lg bg-vibe px-3 py-1.5 text-[10px] font-extrabold text-white transition hover:bg-indigo"
+                        >
+                          SAVE REPLY
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleSaveQuestionAnswer(
+                              q,
+                              q.status === "hidden" ? "published" : "hidden"
+                            )
+                          }
+                          className="rounded-lg border border-[#e8e1ee] bg-white px-3 py-1.5 text-[10px] font-extrabold text-[#5c5663]"
+                        >
+                          {q.status === "hidden" ? "PUBLISH" : "HIDE"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteQuestion(q.id)}
+                          className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-[10px] font-extrabold text-rose-700"
+                        >
+                          DELETE
+                        </button>
+                      </div>
+                    </div>
                   ))}
                 </div>
               </div>

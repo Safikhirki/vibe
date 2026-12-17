@@ -5058,7 +5058,7 @@ async function loadHydratedBuckets(clientOrPool, { onlyActive = false, ids = nul
       savings_pct: savingsPct,
       delivery_fee: deliveryFee,
       badge_tag: b.badge_tag || "BUNDLE DEAL",
-      color: b.color || "#EFE4FF",
+      color: b.color || "bg-[#F1E7FF]",
       active: Boolean(b.active),
       featured: Boolean(b.featured),
       items,
@@ -5079,7 +5079,7 @@ function parseBucketPayload(body = {}) {
       ? null
       : Math.max(0, Math.round(Number(rawDelivery)));
   const badgeTag = String(body.badge_tag || "BUNDLE DEAL").trim().toUpperCase().slice(0, 40) || "BUNDLE DEAL";
-  const color = String(body.color || "#EFE4FF").trim().slice(0, 32) || "#EFE4FF";
+  const color = String(body.color || "bg-[#F1E7FF]").trim().slice(0, 32) || "bg-[#F1E7FF]";
   const active = body.active !== undefined ? Boolean(body.active) : true;
   const featured = body.featured !== undefined ? Boolean(body.featured) : false;
 
@@ -5180,6 +5180,9 @@ app.post(
       res.status(201).json({ bucket: created });
     } catch (err) {
       await client.query("ROLLBACK");
+      if (err?.code === "23503") {
+        return res.status(400).json({ error: "One or more selected products do not exist." });
+      }
       sendRouteError(req, res, "admin_bucket_create", err, "Could not create bucket.");
     } finally {
       client.release();
@@ -5234,6 +5237,9 @@ app.put(
       res.json({ bucket: updated });
     } catch (err) {
       await client.query("ROLLBACK");
+      if (err?.code === "23503") {
+        return res.status(400).json({ error: "One or more selected products do not exist." });
+      }
       sendRouteError(req, res, "admin_bucket_update", err, "Could not update bucket.");
     } finally {
       client.release();

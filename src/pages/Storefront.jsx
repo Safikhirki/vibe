@@ -53,10 +53,6 @@ export function SectionTitle({ title, sub, link }) {
   );
 }
 
-export function PageIntro() {
-  return null;
-}
-
 export function Empty({ icon, title, sub, action = "/shop", label = "EXPLORE PRODUCTS" }) {
   return (
     <div className="mx-auto max-w-xl py-20 text-center">
@@ -748,7 +744,6 @@ export function Home() {
       <section className="bg-[#fbf9fd] py-14 sm:py-16">
         <div className="mx-auto max-w-[1320px] px-4 sm:px-6">
           <SectionTitle
-            eyebrow="TRENDING RIGHT NOW"
             title="Trending vibes"
             sub="Good finds everyone is loving right now."
             link
@@ -770,7 +765,6 @@ export function Home() {
       {/* 3. Shop by Your Vibe — Top / Most-Used Categories Showcase */}
       <section className="mx-auto max-w-[1320px] px-4 py-14 sm:px-6 sm:py-16">
         <SectionTitle
-          eyebrow="MOST POPULAR CATEGORIES"
           title="Shop by your vibe"
           sub="Our most-used categories, front and center."
           link
@@ -823,7 +817,6 @@ export function Home() {
       {buckets.length > 0 && (
         <section className="mx-auto max-w-[1320px] px-4 pb-14 sm:px-6 sm:pb-16">
           <SectionTitle
-            eyebrow="BUNDLE & SAVE"
             title="Value Buckets"
             sub="Curated multi-item packages at special bundle prices with lower or free delivery."
           />
@@ -1033,7 +1026,7 @@ export function Home() {
       </section>
 
       <section className="mx-auto max-w-[1320px] px-4 pb-12 sm:px-6">
-        <SectionTitle eyebrow="WHY VIBE?" title="Good energy, built in." />
+        <SectionTitle title="Good energy, built in." />
         <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
           {[
             ["✦", "Curated finds", "Useful, fun products worth making space for."],
@@ -1151,11 +1144,6 @@ export function Shop() {
 
   return (
     <>
-      <PageIntro
-        crumb="HOME / SHOP"
-        title={selected === "All products" ? "Shop all products" : selected}
-        sub="Useful little upgrades for every corner of your everyday."
-      />
       <main className="mx-auto max-w-[1320px] px-4 py-10 sm:px-6 sm:py-12">
         <div className="mb-6 w-full">
           <ScrollRail
@@ -1251,6 +1239,9 @@ export function ProductDetail() {
   const [reviewFilterStar, setReviewFilterStar] = useState(0);
   const [eligibility, setEligibility] = useState(null);
   const [submittingReview, setSubmittingReview] = useState(false);
+  const [questions, setQuestions] = useState([]);
+  const [qForm, setQForm] = useState({ asker_name: "", question: "" });
+  const [submittingQuestion, setSubmittingQuestion] = useState(false);
 
   useEffect(() => {
     setQty(1);
@@ -1262,7 +1253,40 @@ export function ProductDetail() {
       })
       .catch(() => setDetail(null))
       .finally(() => setLoading(false));
+    apiFetch(`/api/products/${id}/questions`)
+      .then((data) => setQuestions(data.questions || []))
+      .catch(() => setQuestions([]));
   }, [id]);
+
+  const handleQuestionSubmit = async (e) => {
+    e.preventDefault();
+    const askerName = (user?.name || qForm.asker_name || "").trim();
+    const questionText = qForm.question.trim();
+    if (!user && askerName.length < 2) {
+      notify("Please enter your name.", "error");
+      return;
+    }
+    if (questionText.length < 5) {
+      notify("Question must be at least 5 characters.", "error");
+      return;
+    }
+    setSubmittingQuestion(true);
+    try {
+      const data = await apiFetch(`/api/products/${id}/questions`, {
+        method: "POST",
+        body: { asker_name: askerName, question: questionText },
+      });
+      if (data.question) {
+        setQuestions((prev) => [data.question, ...prev]);
+      }
+      setQForm({ asker_name: "", question: "" });
+      notify("Question posted! Our team will reply shortly.", "success");
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setSubmittingQuestion(false);
+    }
+  };
 
   useEffect(() => {
     if (!user) {
@@ -1652,7 +1676,6 @@ export function ProductDetail() {
         <section id="customer-reviews" className="mt-12 grid gap-8 border-t border-[#eee8f3] px-4 pt-10 sm:px-6 lg:grid-cols-[1.2fr_.8fr] lg:px-0">
         <div>
           <SectionTitle
-            eyebrow="COMMUNITY CHECK"
             title={`Customer reviews (${reviews.length})`}
             sub="Real feedback from VIBE shoppers across Pakistan."
           />
@@ -1858,8 +1881,88 @@ export function ProductDetail() {
         )}
       </section>
 
+      {/* Customer Q&A */}
+      <section className="border-t border-[#eee8f3] px-4 py-14 sm:px-6 lg:px-0">
+        <SectionTitle
+          title={`Questions & Answers (${questions.length})`}
+          sub="Got a question about sizing, material, or delivery? Ask us directly."
+        />
+        <div className="mt-6 grid gap-8 lg:grid-cols-[1fr_360px]">
+          <div className="space-y-3">
+            {questions.length === 0 ? (
+              <div className="rounded-2xl border border-[#eee8f3] bg-[#fbf9fd] p-6 text-xs text-[#68636e]">
+                No questions yet. Be the first to ask about {p.name}!
+              </div>
+            ) : (
+              questions.map((q) => (
+                <div
+                  key={q.id}
+                  className="rounded-2xl border border-[#eee8f3] bg-white p-4"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#777]">
+                    <b className="text-ink">Q: {q.question}</b>
+                    <span>
+                      {q.asker_name} · {q.created_at}
+                    </span>
+                  </div>
+                  {q.answer ? (
+                    <div className="mt-2.5 rounded-xl bg-[#f7f2fc] px-3.5 py-2.5 text-xs text-[#3b3442]">
+                      <b className="text-vibe">VIBE.pk:</b> {q.answer}
+                      {q.answered_at && (
+                        <span className="ml-2 text-[10px] text-[#8a8293]">
+                          {q.answered_at}
+                        </span>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="mt-2 text-[11px] text-[#8a8293]">
+                      Awaiting reply from VIBE.pk team.
+                    </p>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+
+          <form
+            onSubmit={handleQuestionSubmit}
+            className="h-fit space-y-3 rounded-2xl border border-[#eee8f3] bg-[#fbf9fd] p-5"
+          >
+            <h3 className="font-display text-sm font-bold">Ask a question</h3>
+            {!user && (
+              <input
+                required
+                minLength={2}
+                maxLength={80}
+                value={qForm.asker_name}
+                onChange={(e) => setQForm({ ...qForm, asker_name: e.target.value })}
+                placeholder="Your name"
+                className="w-full rounded-xl border border-[#e8e1ee] bg-white px-3.5 py-2.5 text-xs outline-none focus:border-vibe"
+              />
+            )}
+            <textarea
+              required
+              minLength={5}
+              maxLength={600}
+              rows={3}
+              value={qForm.question}
+              onChange={(e) => setQForm({ ...qForm, question: e.target.value })}
+              placeholder="Ask about specs, warranty, colors, or delivery time..."
+              className="w-full rounded-xl border border-[#e8e1ee] bg-white px-3.5 py-2.5 text-xs outline-none focus:border-vibe"
+            />
+            <button
+              type="submit"
+              disabled={submittingQuestion}
+              className="w-full rounded-xl bg-vibe px-4 py-2.5 text-xs font-extrabold text-white transition hover:bg-indigo disabled:opacity-50"
+            >
+              {submittingQuestion ? "POSTING..." : "POST QUESTION"}
+            </button>
+          </form>
+        </div>
+      </section>
+
       <section className="px-4 py-14 sm:px-6 lg:px-0">
-        <SectionTitle eyebrow="MORE TO LOVE" title="You may also vibe with" />
+        <SectionTitle title="You may also vibe with" />
         <div className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-4 lg:gap-5">
           {products
             .filter((x) => x.id !== p.id)
@@ -1903,11 +2006,6 @@ export function Wishlist() {
     .filter(Boolean);
   return (
     <>
-      <PageIntro
-        crumb="HOME / SAVED ITEMS"
-        title="Your wishlist"
-        sub="Save the things you love for later."
-      />
       <main className="mx-auto max-w-[1320px] px-4 py-10 sm:px-6">
         {list.length ? (
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4 lg:gap-5">
@@ -2010,11 +2108,6 @@ export function Cart() {
 
   return (
     <>
-      <PageIntro
-        crumb="HOME / YOUR BAG"
-        title="Your shopping bag"
-        sub="All your good finds, in one place."
-      />
       <main className="mx-auto grid max-w-[1320px] gap-6 px-4 py-8 sm:px-6 sm:py-10 md:grid-cols-[1fr_320px] lg:grid-cols-[1fr_370px] lg:gap-8">
         {cart.length === 0 ? (
           <div className="md:col-span-2">
@@ -2495,11 +2588,6 @@ export function Checkout() {
 
   return (
     <>
-      <PageIntro
-        crumb="HOME / CHECKOUT"
-        title="Checkout"
-        sub="You're just a few details away from your new favourite things."
-      />
       <main className="mx-auto grid max-w-[1320px] gap-6 px-4 py-8 sm:px-6 sm:py-10 md:grid-cols-[1.15fr_0.85fr] lg:grid-cols-[1.2fr_.8fr] lg:gap-10">
         <form onSubmit={submit} className="space-y-7">
           {!user && (

@@ -19,7 +19,6 @@ import {
 } from "lucide-react";
 import { useStore } from "../context/StoreContext";
 import { apiFetch, money, PAYMENT_LABELS, STATUS_STYLES } from "../api";
-import { PageIntro } from "./Storefront";
 
 const PAKISTAN_PROVINCES = [
   "Punjab",
@@ -401,11 +400,6 @@ export function AccountPage() {
   if (resetTokenParam) {
     return (
       <>
-        <PageIntro
-          crumb="HOME / RESET PASSWORD"
-          title="Choose a new password"
-          sub="Enter a strong new password (at least 10 characters). Active sessions on other devices will be signed out."
-        />
         <main className="mx-auto max-w-md px-5 py-12">
           <form
             onSubmit={handleResetPasswordSubmit}
@@ -439,19 +433,6 @@ export function AccountPage() {
   if (!user) {
     return (
       <>
-        <PageIntro
-          crumb="HOME / ACCOUNT"
-          title={
-            mode === "register"
-              ? "Join the VIBE"
-              : mode === "forgot"
-              ? "Reset your password"
-              : mode === "2fa" || mode === "2fa-setup"
-              ? "Two-factor verification"
-              : "Welcome back"
-          }
-          sub="Manage your orders, saved addresses and VIBE.pk account."
-        />
         <main className="mx-auto max-w-md px-5 py-12">
           {verifyingBanner && (
             <div className="mb-5 flex items-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-xs font-bold text-emerald-800">
@@ -757,11 +738,6 @@ export function AccountPage() {
 
   return (
     <>
-      <PageIntro
-        crumb="HOME / MY ACCOUNT"
-        title={`Hey, ${user.name.split(" ")[0]} ✨`}
-        sub={`${user.email} · ${user.role === "admin" ? "Store Administrator" : "VIBE Community Member"}`}
-      />
       <main className="mx-auto grid max-w-[1200px] gap-10 px-5 py-10 sm:px-8 lg:grid-cols-[360px_1fr]">
         <aside className="space-y-5">
           {!user.email_verified ? (
@@ -1143,11 +1119,6 @@ export function TrackOrderPage() {
 
   return (
     <>
-      <PageIntro
-        crumb="HOME / TRACK ORDER"
-        title="Track your order"
-        sub="Enter your VIBE order number and the email or phone number used at checkout."
-      />
       <main className="mx-auto max-w-3xl px-5 py-12 sm:px-8">
         <form
           onSubmit={(e) => {

@@ -41,10 +41,11 @@ const ALLOWED_TAGS = new Set([
   "HR",
 ]);
 
-function isSafeUrl(raw) {
+function isSafeUrl(raw, { allowMailto = true } = {}) {
   const url = String(raw || "").trim();
   if (!url) return false;
-  if (/^(https?:\/\/|\/uploads\/|mailto:)/i.test(url)) return true;
+  if (/^(https?:\/\/|\/uploads\/)/i.test(url)) return true;
+  if (allowMailto && /^mailto:/i.test(url)) return true;
   if (/^data:image\/(png|jpe?g|webp|gif);base64,/i.test(url)) return true;
   return false;
 }
@@ -100,7 +101,7 @@ export function sanitizeHtml(html) {
             continue;
           }
           if (tag === "IMG" && (name === "src" || name === "alt" || name === "class")) {
-            if (name === "src" && !isSafeUrl(attr.value)) {
+            if (name === "src" && !isSafeUrl(attr.value, { allowMailto: false })) {
               child.removeAttribute("src");
             }
             continue;
@@ -175,7 +176,7 @@ export function RichTextEditor({ value = "", onChange }) {
   const handleInsertImage = () => {
     if (mode !== "visual") return;
     const url = window.prompt("Enter image URL (https://... or /uploads/...):");
-    if (!url || !isSafeUrl(url)) return;
+    if (!url || !isSafeUrl(url, { allowMailto: false })) return;
     const alt = window.prompt("Image alt text (optional):") || "Product image";
     exec("insertHTML", `<img src="${url.trim().replace(/"/g, "&quot;")}" alt="${alt.trim().replace(/"/g, "&quot;")}" class="my-3 max-w-full rounded-xl object-contain" />`);
   };

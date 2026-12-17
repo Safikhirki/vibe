@@ -140,29 +140,80 @@ export function StoreProvider({ children }) {
     localStorage.setItem("vibe_buckets", JSON.stringify(next));
   };
 
-  // Automatically drop any applied bucket whose required items/quantities are no longer in the bag
+  // Automatically sync appliedBuckets against live server buckets & drop any whose items left the bag
   useEffect(() => {
     if (!appliedBuckets.length) return;
+    const liveById = buckets.length ? new Map(buckets.map((b) => [b.id, b])) : null;
     const qtyByProd = new Map();
     for (const item of cart) {
       qtyByProd.set(item.id, (qtyByProd.get(item.id) || 0) + Number(item.qty || 0));
     }
-    const remaining = appliedBuckets.filter((b) => {
-      const reqItems = Array.isArray(b.items) ? b.items : [];
-      if (!reqItems.length) return false;
-      return reqItems.every((ri) => {
+    let changed = false;
+    const remaining = [];
+    for (const b of appliedBuckets) {
+      const live = liveById ? liveById.get(b.id) : null;
+      if (liveById && !live) {
+        changed = true;
+        continue;
+      }
+      const source = live || b;
+      const reqItems = Array.isArray(source.items) ? source.items : [];
+      if (!reqItems.length) {
+        changed = true;
+        continue;
+      }
+      const canFulfill = reqItems.every((ri) => {
         const pid = Number(ri.product_id);
         const need = Number(ri.quantity || 1);
-        const avail = qtyByProd.get(pid) || 0;
-        if (avail < need) return false;
-        qtyByProd.set(pid, avail - need);
-        return true;
+        return (qtyByProd.get(pid) || 0) >= need;
       });
-    });
-    if (remaining.length !== appliedBuckets.length) {
+      if (!canFulfill) {
+        changed = true;
+        continue;
+      }
+      for (const ri of reqItems) {
+        const pid = Number(ri.product_id);
+        const need = Number(ri.quantity || 1);
+        qtyByProd.set(pid, (qtyByProd.get(pid) || 0) - need);
+      }
+      const nextSavings = Number(source.savings ?? b.savings ?? 0);
+      const nextBundlePrice = Number(source.bundle_price ?? b.bundle_price ?? 0);
+      const nextOriginalTotal = Number(source.original_total ?? b.original_total ?? 0);
+      const nextDeliveryFee =
+        source.delivery_fee === null || source.delivery_fee === undefined
+          ? null
+          : Number(source.delivery_fee);
+      if (
+        live &&
+        (nextSavings !== Number(b.savings) ||
+          nextBundlePrice !== Number(b.bundle_price) ||
+          nextOriginalTotal !== Number(b.original_total) ||
+          nextDeliveryFee !==
+            (b.delivery_fee === null || b.delivery_fee === undefined
+              ? null
+              : Number(b.delivery_fee)) ||
+          source.name !== b.name)
+      ) {
+        changed = true;
+      }
+      remaining.push({
+        id: source.id,
+        name: source.name,
+        bundle_price: nextBundlePrice,
+        original_total: nextOriginalTotal,
+        savings: nextSavings,
+        delivery_fee: nextDeliveryFee,
+        items: reqItems.map((it) => ({
+          product_id: it.product_id,
+          name: it.name,
+          quantity: Number(it.quantity || 1),
+        })),
+      });
+    }
+    if (changed || remaining.length !== appliedBuckets.length) {
       persistBuckets(remaining);
     }
-  }, [cart, appliedBuckets]);
+  }, [cart, buckets, appliedBuckets]);
 
   const persistWish = (next) => {
     setWishlist(next);
