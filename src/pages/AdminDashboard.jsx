@@ -12,7 +12,6 @@ import {
   AlertTriangle,
   RefreshCw,
   Search,
-  ExternalLink,
   X,
   Lock,
   TrendingUp,
@@ -710,7 +709,7 @@ export function AdminDashboard() {
               to="/shop"
               className="inline-flex items-center gap-1.5 rounded-lg bg-ink px-3.5 py-2.5 text-xs font-extrabold text-lime"
             >
-              VIEW STORE <ExternalLink size={13} />
+              VIEW STORE
             </Link>
           </div>
         </div>
