@@ -6,6 +6,7 @@ import * as Sentry from "@sentry/node";
 import express from "express";
 import multer from "multer";
 import { adjustOrderStock, restoreOrderStockOnce } from "./stock.js";
+import { generateCodOtp, generateCodVerificationToken, nextFailedAttemptState } from "./cod-otp.js";
 import {
   pool,
   initDatabase,
@@ -2091,22 +2092,71 @@ app.post(
   orderIpLimiter,
   validate({ body: codRequestOtpSchema }),
   async (req, res) => {
+    const client = await pool.connect();
     try {
       const { phone } = req.validated.body;
       const phoneNorm = normalizePhone(phone);
       if (!phoneNorm || phoneNorm.length < 7) {
+        client.release();
         return res.status(400).json({ error: "Please enter a valid Pakistani phone number." });
       }
 
-      const otp = String(Math.floor(100000 + Math.random() * 900000));
+      await client.query("BEGIN");
+      await client.query(
+        `INSERT INTO cod_phone_controls (phone_normalized) VALUES ($1)
+         ON CONFLICT (phone_normalized) DO NOTHING`,
+        [phoneNorm]
+      );
+      const controlRes = await client.query(
+        "SELECT * FROM cod_phone_controls WHERE phone_normalized = $1 FOR UPDATE",
+        [phoneNorm]
+      );
+      const control = controlRes.rows[0];
+      const now = new Date();
+      if (control.locked_until && new Date(control.locked_until) > now) {
+        await client.query("ROLLBACK");
+        client.release();
+        return res.status(429).json({ error: "Too many failed attempts for this phone. Please try again later." });
+      }
+      if (control.last_request_at && now.getTime() - new Date(control.last_request_at).getTime() < 60_000) {
+        await client.query("ROLLBACK");
+        client.release();
+        return res.status(429).json({ error: "Please wait at least 60 seconds before requesting another code." });
+      }
+      const requestWindowStart =
+        now.getTime() - new Date(control.request_window_started_at).getTime() > 15 * 60_000
+          ? now
+          : new Date(control.request_window_started_at);
+      const requestCount =
+        requestWindowStart.getTime() === new Date(control.request_window_started_at).getTime()
+          ? Number(control.request_count)
+          : 0;
+      if (requestCount >= 3) {
+        await client.query("ROLLBACK");
+        client.release();
+        return res.status(429).json({ error: "Too many OTP requests for this phone. Please try again later." });
+      }
+
+      const otp = generateCodOtp();
       const otpHash = sha256Hex(`${phoneNorm}:${otp}`);
       const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
 
-      await pool.query(
+      await client.query(
         `INSERT INTO cod_phone_verifications (phone_normalized, otp_hash, expires_at)
          VALUES ($1, $2, $3)`,
         [phoneNorm, otpHash, expiresAt]
       );
+      await client.query(
+        `UPDATE cod_phone_controls
+         SET request_window_started_at = $2,
+             request_count = $3,
+             last_request_at = $4,
+             updated_at = NOW()
+         WHERE phone_normalized = $1`,
+        [phoneNorm, requestWindowStart, requestCount + 1, now]
+      );
+      await client.query("COMMIT");
+      client.release();
 
       const smsWebhook = (process.env.SMS_WEBHOOK_URL || "").trim();
       if (smsWebhook) {
@@ -2122,7 +2172,7 @@ app.post(
         } catch (smsErr) {
           logServerError(req, "cod_sms_dispatch", smsErr);
         }
-      } else if (process.env.NODE_ENV !== "production") {
+      } else if (process.env.NODE_ENV === "development") {
         console.log(
           JSON.stringify({
             level: "info",
@@ -2137,9 +2187,11 @@ app.post(
       res.json({
         ok: true,
         message: "Verification code sent to your phone.",
-        ...(process.env.NODE_ENV !== "production" && !smsWebhook ? { dev_otp: otp } : {}),
+        ...(process.env.NODE_ENV === "development" && !smsWebhook ? { dev_otp: otp } : {}),
       });
     } catch (err) {
+      try { await client.query("ROLLBACK"); } catch {}
+      client.release();
       sendRouteError(req, res, "cod_request_otp", err, "Could not send verification code.");
     }
   }
@@ -2155,6 +2207,16 @@ app.post(
       const phoneNorm = normalizePhone(phone);
       if (!phoneNorm) {
         return res.status(400).json({ error: "Invalid phone number." });
+      }
+      const phoneControl = await pool.query(
+        "SELECT locked_until FROM cod_phone_controls WHERE phone_normalized = $1",
+        [phoneNorm]
+      );
+      if (
+        phoneControl.rows[0]?.locked_until &&
+        new Date(phoneControl.rows[0].locked_until) > new Date()
+      ) {
+        return res.status(429).json({ error: "Too many failed attempts for this phone. Please try again later." });
       }
 
       const { rows } = await pool.query(
@@ -2179,6 +2241,24 @@ app.post(
 
       const expectedHash = sha256Hex(`${phoneNorm}:${otp}`);
       if (rec.otp_hash !== expectedHash) {
+        const controlRes = await pool.query(
+          "SELECT * FROM cod_phone_controls WHERE phone_normalized = $1",
+          [phoneNorm]
+        );
+        const control = controlRes.rows[0];
+        const now = new Date();
+        const nextState = nextFailedAttemptState(control, now);
+        await pool.query(
+          `INSERT INTO cod_phone_controls (
+             phone_normalized, failed_window_started_at, failed_attempts, locked_until, updated_at
+           ) VALUES ($1, $2, $3, $4, NOW())
+           ON CONFLICT (phone_normalized) DO UPDATE SET
+             failed_window_started_at = EXCLUDED.failed_window_started_at,
+             failed_attempts = EXCLUDED.failed_attempts,
+             locked_until = COALESCE(EXCLUDED.locked_until, cod_phone_controls.locked_until),
+             updated_at = NOW()`,
+          [phoneNorm, nextState.failedWindowStartedAt, nextState.failedAttempts, nextState.lockedUntil]
+        );
         await pool.query(
           `UPDATE cod_phone_verifications SET attempts = attempts + 1 WHERE id = $1`,
           [rec.id]
@@ -2186,7 +2266,7 @@ app.post(
         return res.status(400).json({ error: "Incorrect verification code." });
       }
 
-      const rawToken = sha256Hex(`${rec.id}:${phoneNorm}:${Date.now()}:${Math.random()}`);
+      const rawToken = generateCodVerificationToken();
       const tokenHash = sha256Hex(rawToken);
       const tokenExpiry = new Date(Date.now() + 20 * 60 * 1000);
 

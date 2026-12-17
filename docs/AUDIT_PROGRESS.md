@@ -17,3 +17,10 @@ Repository-wide audit progress for numbered items. Items 1-6 and final self-audi
 - Backup scripts permissions, encryption and retention updated; restore requires --yes and prints target.
 - .env.example and README runbook updated.
 - Script syntax: sh -n passed. Docker/Compose build not run.
+
+## Item 3 - COD OTP
+- Status: done (focused tests/migrations run).
+- OTP uses crypto.randomInt and verification token uses crypto.randomBytes.
+- Added per-phone request limits, cooldown, failed-attempt lock and migration 006.
+- dev_otp/logging are gated on NODE_ENV exactly development.
+- Tests: cod-otp.test.js 3 passed; stock.test.js 2 passed; migrations 4 passed.
