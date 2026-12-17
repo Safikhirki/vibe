@@ -17,6 +17,7 @@ import {
   evaluatePromo,
   redeemPromo,
   formatPromoRow,
+  loadPromoRestrictions,
   invalidateCatalogCache,
   formatProductRow,
   formatUserRow,
@@ -1495,12 +1496,41 @@ app.post(
   validate({ body: validatePromoBodySchema }),
   async (req, res) => {
     try {
-      const { code, subtotal } = req.validated.body;
+      const { code, subtotal, items } = req.validated.body;
       const freshUser = await resolveAuthenticatedUser(req);
-      const { promo, discount } = await evaluatePromo(pool, code, subtotal, {
-        userId: freshUser?.id || null,
-        email: freshUser?.email_verified ? freshUser.email : "",
-      });
+
+      let cartItems = null;
+      let authoritativeSubtotal = subtotal;
+      if (Array.isArray(items) && items.length > 0) {
+        const qtyMap = new Map();
+        for (const it of items) {
+          const pid = Number(it.id ?? it.product_id);
+          const qty = Math.max(1, Math.min(99, Math.floor(Number(it.qty ?? it.quantity ?? 1))));
+          qtyMap.set(pid, Math.min(99, (qtyMap.get(pid) || 0) + qty));
+        }
+        const ids = [...qtyMap.keys()];
+        const prodRes = await pool.query(
+          "SELECT id, category_id, price FROM products WHERE id = ANY($1::int[]) AND status = 'active'",
+          [ids]
+        );
+        cartItems = prodRes.rows.map((p) => ({
+          product_id: Number(p.id),
+          category_id: Number(p.category_id),
+          line_total: Number(p.price) * qtyMap.get(Number(p.id)),
+        }));
+        authoritativeSubtotal = cartItems.reduce((s, it) => s + it.line_total, 0);
+      }
+
+      const { promo, discount, freeShipping } = await evaluatePromo(
+        pool,
+        code,
+        authoritativeSubtotal,
+        {
+          userId: freshUser?.id || null,
+          email: freshUser?.email_verified ? freshUser.email : "",
+          cartItems,
+        }
+      );
       if (!promo) {
         return res.status(400).json({ error: "Please enter a promo code." });
       }
@@ -1510,8 +1540,16 @@ app.post(
           type: promo.type,
           value: promo.value,
           min_order: promo.min_order,
+          max_discount_amount: promo.max_discount_amount,
+          first_order_only: promo.first_order_only,
+          free_shipping: promo.free_shipping,
+          description: promo.description,
+          expires_at: promo.expires_at,
+          category_ids: promo.category_ids,
+          product_ids: promo.product_ids,
         },
         discount,
+        free_shipping: freeShipping,
       });
     } catch (err) {
       sendRouteError(req, res, "promo_validate", err, "Could not validate promo code.");
@@ -1710,7 +1748,7 @@ app.post(
            WHERE p.id = req.product_id
              AND p.status = 'active'
              AND p.stock >= req.qty
-           RETURNING p.id, p.sku, p.name, p.price, p.stock, p.weight_grams, p.attributes`,
+           RETURNING p.id, p.category_id, p.sku, p.name, p.price, p.stock, p.weight_grams, p.attributes`,
           [productIds, quantities]
         );
         baseStockRows = stockRes.rows;
@@ -1753,7 +1791,7 @@ app.post(
              AND p.status = 'active'
              AND v.active = TRUE
              AND v.stock >= req.qty
-           RETURNING v.id AS variant_id, v.product_id, v.sku AS variant_sku, v.size, v.color,
+           RETURNING v.id AS variant_id, v.product_id, p.category_id, v.sku AS variant_sku, v.size, v.color,
                      v.price AS variant_price, p.name, p.weight_grams, p.attributes`,
           [variantIds, variantProductIds, variantQuantities]
         );
@@ -1847,17 +1885,35 @@ app.post(
         );
       }
 
-      const { promo, discount } = await evaluatePromo(client, promo_code, subtotal, {
-        userId: verifiedUser?.id || null,
-        email,
-        lock: true,
-      });
+      const promoCartItems = [
+        ...baseStockRows.map((prod) => ({
+          product_id: Number(prod.id),
+          category_id: Number(prod.category_id),
+          line_total: Number(prod.price) * qtyByKey.get(`${prod.id}:0`).qty,
+        })),
+        ...variantStockRows.map((vr) => ({
+          product_id: Number(vr.product_id),
+          category_id: Number(vr.category_id),
+          line_total: Number(vr.variant_price) * qtyByKey.get(`${vr.product_id}:${vr.variant_id}`).qty,
+        })),
+      ];
+      const { promo, discount, freeShipping } = await evaluatePromo(
+        client,
+        promo_code,
+        subtotal,
+        {
+          userId: verifiedUser?.id || null,
+          email,
+          cartItems: promoCartItems,
+          lock: true,
+        }
+      );
       const shippingQuote = await calculateShippingFee(client, {
         city,
         totalWeightGrams,
         subtotal,
       });
-      const deliveryFee = shippingQuote.fee;
+      const deliveryFee = freeShipping ? 0 : shippingQuote.fee;
       const totalAmount = Math.max(0, subtotal - discount) + deliveryFee;
 
       const shippingSnapshot = {
@@ -3948,47 +4004,128 @@ app.get(
   validate({ query: emptyQuerySchema }),
   async (req, res) => {
     try {
-      const { rows } = await pool.query("SELECT * FROM promos ORDER BY id DESC");
-      res.json({ promos: rows.map(formatPromoRow) });
+      const { rows } = await pool.query(`
+        SELECT p.*,
+               COALESCE(
+                 (SELECT array_agg(pc.category_id ORDER BY pc.category_id)
+                  FROM promo_categories pc WHERE pc.promo_id = p.id),
+                 '{}'::int[]
+               ) AS category_ids,
+               COALESCE(
+                 (SELECT array_agg(pp.product_id ORDER BY pp.product_id)
+                  FROM promo_products pp WHERE pp.promo_id = p.id),
+                 '{}'::int[]
+               ) AS product_ids
+        FROM promos p
+        ORDER BY p.id DESC
+      `);
+      res.json({ promos: rows.map((r) => formatPromoRow(r)) });
     } catch (err) {
       sendRouteError(req, res, "admin_promos_list", err, "Failed to load promo codes.");
     }
   }
 );
 
+async function syncPromoRestrictions(client, promoId, { category_ids, product_ids }) {
+  if (Array.isArray(category_ids)) {
+    await client.query("DELETE FROM promo_categories WHERE promo_id = $1", [promoId]);
+    const uniqueCats = [...new Set(category_ids.map(Number))];
+    if (uniqueCats.length) {
+      await client.query(
+        `INSERT INTO promo_categories (promo_id, category_id)
+         SELECT $1, id FROM categories WHERE id = ANY($2::int[])
+         ON CONFLICT DO NOTHING`,
+        [promoId, uniqueCats]
+      );
+    }
+  }
+  if (Array.isArray(product_ids)) {
+    await client.query("DELETE FROM promo_products WHERE promo_id = $1", [promoId]);
+    const uniqueProds = [...new Set(product_ids.map(Number))];
+    if (uniqueProds.length) {
+      await client.query(
+        `INSERT INTO promo_products (promo_id, product_id)
+         SELECT $1, id FROM products WHERE id = ANY($2::int[])
+         ON CONFLICT DO NOTHING`,
+        [promoId, uniqueProds]
+      );
+    }
+  }
+}
+
 app.post(
   "/api/admin/promos",
   requireAdmin,
   validate({ body: createPromoBodySchema }),
   async (req, res) => {
+    const client = await pool.connect();
     try {
-      const { code, type, value, min_order, usage_limit, per_user_limit } = req.validated.body;
+      const {
+        code,
+        type,
+        value,
+        min_order,
+        usage_limit,
+        per_user_limit,
+        max_discount_amount,
+        starts_at,
+        expires_at,
+        first_order_only,
+        free_shipping,
+        description,
+        category_ids,
+        product_ids,
+      } = req.validated.body;
       if (type === "percent" && value > 90) {
+        client.release();
         return res.status(400).json({ error: "Percent discount cannot exceed 90." });
       }
+      await client.query("BEGIN");
       let row;
       try {
-        const ins = await pool.query(
-          `INSERT INTO promos (code, type, value, min_order, usage_limit, per_user_limit)
-           VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
-          [code, type, value, min_order, usage_limit ?? null, per_user_limit ?? 1]
+        const ins = await client.query(
+          `INSERT INTO promos (
+             code, type, value, min_order, usage_limit, per_user_limit,
+             max_discount_amount, starts_at, expires_at,
+             first_order_only, free_shipping, description
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+           RETURNING *`,
+          [
+            code,
+            type,
+            value,
+            min_order,
+            usage_limit ?? null,
+            per_user_limit ?? 1,
+            max_discount_amount ?? null,
+            starts_at ?? null,
+            expires_at ?? null,
+            Boolean(first_order_only),
+            Boolean(free_shipping),
+            description || "",
+          ]
         );
         row = ins.rows[0];
       } catch (err) {
+        await client.query("ROLLBACK");
         if (err?.code === "23505") {
           return res.status(409).json({ error: "Promo code already exists." });
         }
         throw err;
       }
-      const promo = formatPromoRow(row);
 
-      await recordAuditLog(pool, {
+      await syncPromoRestrictions(client, row.id, { category_ids, product_ids });
+      const restrictions = await loadPromoRestrictions(client, row.id);
+      const promo = formatPromoRow(row, restrictions);
+
+      await recordAuditLog(client, {
         admin: req.user,
         ip: req.ip,
         action: "promo.create",
         entityType: "promo",
         entityId: String(promo.id),
-        summary: `Created promo ${promo.code} (${promo.type === "percent" ? `${promo.value}%` : `Rs. ${promo.value}`} off, min Rs. ${promo.min_order}, limit ${promo.usage_limit ?? "unlimited"}, ${promo.per_user_limit}/user)`,
+        summary: `Created promo ${promo.code} (${promo.type === "percent" ? `${promo.value}%` : `Rs. ${promo.value}`} off, min Rs. ${promo.min_order}, limit ${promo.usage_limit ?? "unlimited"}, ${promo.per_user_limit}/user${promo.free_shipping ? ", free shipping" : ""}${promo.first_order_only ? ", first order only" : ""})`,
         changes: {
           code,
           type,
@@ -3996,13 +4133,24 @@ app.post(
           min_order,
           usage_limit: promo.usage_limit,
           per_user_limit: promo.per_user_limit,
+          max_discount_amount: promo.max_discount_amount,
+          starts_at: promo.starts_at,
+          expires_at: promo.expires_at,
+          first_order_only: promo.first_order_only,
+          free_shipping: promo.free_shipping,
+          category_ids: promo.category_ids,
+          product_ids: promo.product_ids,
           active: true,
         },
       });
 
+      await client.query("COMMIT");
       res.status(201).json({ promo });
     } catch (err) {
+      try { await client.query("ROLLBACK"); } catch {}
       sendRouteError(req, res, "admin_promo_create", err, "Could not create promo code.");
+    } finally {
+      client.release();
     }
   }
 );
@@ -4012,35 +4160,83 @@ app.patch(
   requireAdmin,
   validate({ params: idParamSchema, body: updatePromoBodySchema }),
   async (req, res) => {
+    const client = await pool.connect();
     try {
       const { id } = req.validated.params;
-      const { active } = req.validated.body;
-      const prev = await pool.query("SELECT active FROM promos WHERE id = $1", [id]);
-      if (!prev.rows.length) {
+      const body = req.validated.body;
+      await client.query("BEGIN");
+      const prevRes = await client.query("SELECT * FROM promos WHERE id = $1 FOR UPDATE", [id]);
+      if (!prevRes.rows.length) {
+        await client.query("ROLLBACK");
         return res.status(404).json({ error: "Promo code not found." });
       }
-      const { rows } = await pool.query(
-        "UPDATE promos SET active = $2, updated_at = NOW() WHERE id = $1 RETURNING *",
-        [id, Boolean(active)]
-      );
-      const promo = formatPromoRow(rows[0]);
+      const prev = prevRes.rows[0];
+      const nextActive = body.active !== undefined ? Boolean(body.active) : Boolean(prev.active);
+      const nextMaxCap =
+        body.max_discount_amount !== undefined ? body.max_discount_amount : prev.max_discount_amount;
+      const nextStarts = body.starts_at !== undefined ? body.starts_at : prev.starts_at;
+      const nextExpires = body.expires_at !== undefined ? body.expires_at : prev.expires_at;
+      const nextFirstOnly =
+        body.first_order_only !== undefined ? Boolean(body.first_order_only) : Boolean(prev.first_order_only);
+      const nextFreeShip =
+        body.free_shipping !== undefined ? Boolean(body.free_shipping) : Boolean(prev.free_shipping);
+      const nextDesc = body.description !== undefined ? body.description : prev.description || "";
 
-      await recordAuditLog(pool, {
+      if (
+        nextStarts &&
+        nextExpires &&
+        new Date(nextExpires).getTime() <= new Date(nextStarts).getTime()
+      ) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ error: "Expiry date must be after start date." });
+      }
+
+      const { rows } = await client.query(
+        `UPDATE promos
+         SET active = $2,
+             max_discount_amount = $3,
+             starts_at = $4,
+             expires_at = $5,
+             first_order_only = $6,
+             free_shipping = $7,
+             description = $8,
+             updated_at = NOW()
+         WHERE id = $1
+         RETURNING *`,
+        [id, nextActive, nextMaxCap, nextStarts, nextExpires, nextFirstOnly, nextFreeShip, nextDesc]
+      );
+
+      await syncPromoRestrictions(client, id, {
+        category_ids: body.category_ids,
+        product_ids: body.product_ids,
+      });
+      const restrictions = await loadPromoRestrictions(client, id);
+      const promo = formatPromoRow(rows[0], restrictions);
+
+      await recordAuditLog(client, {
         admin: req.user,
         ip: req.ip,
-        action: "promo.toggle",
+        action: body.active !== undefined && Object.keys(body).length === 1 ? "promo.toggle" : "promo.update",
         entityType: "promo",
         entityId: String(promo.id),
-        summary: `${active ? "Activated" : "Paused"} promo code ${promo.code}`,
+        summary: `Updated promo code ${promo.code}${nextActive !== Boolean(prev.active) ? ` (${nextActive ? "activated" : "paused"})` : ""}`,
         changes: {
           code: promo.code,
-          active: { from: Boolean(prev.rows[0].active), to: Boolean(active) },
+          active: { from: Boolean(prev.active), to: nextActive },
+          ...(body.max_discount_amount !== undefined ? { max_discount_amount: nextMaxCap } : {}),
+          ...(body.expires_at !== undefined ? { expires_at: nextExpires } : {}),
+          ...(body.first_order_only !== undefined ? { first_order_only: nextFirstOnly } : {}),
+          ...(body.free_shipping !== undefined ? { free_shipping: nextFreeShip } : {}),
         },
       });
 
+      await client.query("COMMIT");
       res.json({ promo });
     } catch (err) {
+      try { await client.query("ROLLBACK"); } catch {}
       sendRouteError(req, res, "admin_promo_toggle", err, "Could not update promo code.");
+    } finally {
+      client.release();
     }
   }
 );

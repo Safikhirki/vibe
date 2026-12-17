@@ -617,7 +617,7 @@ export async function runMigrations() {
 }
 
 // ================= PROMOS (PostgreSQL) =================
-export function formatPromoRow(row) {
+export function formatPromoRow(row, restrictions = null) {
   return {
     id: row.id,
     code: row.code,
@@ -627,8 +627,34 @@ export function formatPromoRow(row) {
     usage_limit: row.usage_limit == null ? null : Number(row.usage_limit),
     per_user_limit: Number(row.per_user_limit),
     usage_count: Number(row.usage_count),
+    max_discount_amount:
+      row.max_discount_amount == null ? null : Number(row.max_discount_amount),
+    starts_at: row.starts_at ? new Date(row.starts_at).toISOString() : null,
+    expires_at: row.expires_at ? new Date(row.expires_at).toISOString() : null,
+    first_order_only: Boolean(row.first_order_only),
+    free_shipping: Boolean(row.free_shipping),
+    description: row.description || "",
+    category_ids: restrictions?.categoryIds || (Array.isArray(row.category_ids) ? row.category_ids.map(Number) : []),
+    product_ids: restrictions?.productIds || (Array.isArray(row.product_ids) ? row.product_ids.map(Number) : []),
     active: row.active ? 1 : 0,
     created_at: row.created_at,
+  };
+}
+
+export async function loadPromoRestrictions(clientOrPool, promoId) {
+  const [catRes, prodRes] = await Promise.all([
+    clientOrPool.query(
+      "SELECT category_id FROM promo_categories WHERE promo_id = $1 ORDER BY category_id",
+      [promoId]
+    ),
+    clientOrPool.query(
+      "SELECT product_id FROM promo_products WHERE promo_id = $1 ORDER BY product_id",
+      [promoId]
+    ),
+  ]);
+  return {
+    categoryIds: catRes.rows.map((r) => Number(r.category_id)),
+    productIds: prodRes.rows.map((r) => Number(r.product_id)),
   };
 }
 
@@ -638,10 +664,10 @@ export async function evaluatePromo(
   clientOrPool,
   rawCode,
   subtotal,
-  { userId = null, email = "", lock = false } = {}
+  { userId = null, email = "", cartItems = null, lock = false } = {}
 ) {
   const code = String(rawCode || "").trim().toUpperCase();
-  if (!code) return { promo: null, discount: 0 };
+  if (!code) return { promo: null, discount: 0, freeShipping: false };
   const { rows } = await clientOrPool.query(
     `SELECT * FROM promos WHERE UPPER(code) = $1 AND active = TRUE ${lock ? "FOR UPDATE" : ""}`,
     [code]
@@ -650,6 +676,15 @@ export async function evaluatePromo(
   if (!promo) {
     throw new AppError(400, `Promo code "${code}" is invalid or inactive.`);
   }
+
+  const now = Date.now();
+  if (promo.starts_at && new Date(promo.starts_at).getTime() > now) {
+    throw new AppError(400, `Promo code "${promo.code}" is not active yet.`);
+  }
+  if (promo.expires_at && new Date(promo.expires_at).getTime() <= now) {
+    throw new AppError(400, `Promo code "${promo.code}" has expired.`);
+  }
+
   if (subtotal < promo.min_order) {
     throw new AppError(
       400,
@@ -659,6 +694,7 @@ export async function evaluatePromo(
   if (promo.usage_limit != null && promo.usage_count >= promo.usage_limit) {
     throw new AppError(400, `Promo code "${promo.code}" has reached its usage limit.`);
   }
+
   const cleanEmail = String(email || "").trim().toLowerCase();
   if (userId || cleanEmail) {
     const used = await clientOrPool.query(
@@ -672,12 +708,68 @@ export async function evaluatePromo(
       throw new AppError(400, `You have already used promo code "${promo.code}".`);
     }
   }
+
+  if (promo.first_order_only) {
+    if (!userId && !cleanEmail) {
+      throw new AppError(
+        400,
+        `Promo code "${promo.code}" is for first-time orders only. Please sign in or enter your email at checkout.`
+      );
+    }
+    const prevOrders = await clientOrPool.query(
+      `SELECT COUNT(*)::int AS n FROM orders
+       WHERE status != 'cancelled'
+         AND (($1::int IS NOT NULL AND user_id = $1::int)
+              OR ($2 <> '' AND LOWER(shipping_address->>'email') = $2))`,
+      [userId, cleanEmail]
+    );
+    if (prevOrders.rows[0].n > 0) {
+      throw new AppError(400, `Promo code "${promo.code}" is valid for your first order only.`);
+    }
+  }
+
+  const restrictions = await loadPromoRestrictions(clientOrPool, promo.id);
+  const hasCategoryFilter = restrictions.categoryIds.length > 0;
+  const hasProductFilter = restrictions.productIds.length > 0;
+  let eligibleSubtotal = subtotal;
+
+  if (hasCategoryFilter || hasProductFilter) {
+    if (!Array.isArray(cartItems) || cartItems.length === 0) {
+      throw new AppError(
+        400,
+        `Promo code "${promo.code}" applies only to selected items. Please apply it with items in your bag.`
+      );
+    }
+    const catSet = new Set(restrictions.categoryIds);
+    const prodSet = new Set(restrictions.productIds);
+    eligibleSubtotal = 0;
+    for (const item of cartItems) {
+      const matchesProduct = hasProductFilter && prodSet.has(Number(item.product_id));
+      const matchesCategory = hasCategoryFilter && catSet.has(Number(item.category_id));
+      if (matchesProduct || matchesCategory) {
+        eligibleSubtotal += Math.max(0, Number(item.line_total) || 0);
+      }
+    }
+    if (eligibleSubtotal <= 0) {
+      throw new AppError(
+        400,
+        `Promo code "${promo.code}" does not apply to the items in your bag.`
+      );
+    }
+  }
+
   const discount = calculateDiscount({
     subtotal,
+    eligibleSubtotal,
     type: promo.type,
     value: Number(promo.value),
+    maxDiscountAmount: promo.max_discount_amount == null ? null : Number(promo.max_discount_amount),
   });
-  return { promo: formatPromoRow(promo), discount };
+  return {
+    promo: formatPromoRow(promo, restrictions),
+    discount,
+    freeShipping: Boolean(promo.free_shipping),
+  };
 }
 
 // Must run inside the order transaction, after evaluatePromo(..., { lock: true }).

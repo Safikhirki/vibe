@@ -870,18 +870,23 @@ export function Cart() {
   const [checkingPromo, setCheckingPromo] = useState(false);
 
   const subtotal = cart.reduce((s, x) => s + x.price * x.qty, 0);
-  const delivery = subtotal === 0 || subtotal >= 3000 ? 0 : 250;
+  const promoEligible = Boolean(appliedPromo && subtotal >= appliedPromo.min_order);
+  const freeShipByPromo = Boolean(promoEligible && appliedPromo.free_shipping);
+  const delivery = subtotal === 0 || subtotal >= 3000 || freeShipByPromo ? 0 : 250;
 
   let discount = 0;
-  if (appliedPromo && subtotal >= appliedPromo.min_order) {
-    discount =
+  if (promoEligible) {
+    const raw =
       appliedPromo.type === "percent"
-        ? Math.round((subtotal * appliedPromo.value) / 100)
+        ? Math.round((subtotal * Math.min(90, appliedPromo.value)) / 100)
         : Math.min(subtotal, appliedPromo.value);
+    discount = appliedPromo.max_discount_amount
+      ? Math.min(raw, appliedPromo.max_discount_amount)
+      : raw;
   }
 
   const total = Math.max(0, subtotal - discount) + delivery;
-  const freeDeliveryRemaining = Math.max(0, 3000 - subtotal);
+  const freeDeliveryRemaining = freeShipByPromo ? 0 : Math.max(0, 3000 - subtotal);
 
   const handleApplyPromo = async (e) => {
     e.preventDefault();
@@ -890,11 +895,21 @@ export function Cart() {
     try {
       const data = await apiFetch("/api/promos/validate", {
         method: "POST",
-        body: { code: promoInput.trim(), subtotal },
+        body: {
+          code: promoInput.trim(),
+          subtotal,
+          items: cart.map((x) => ({ id: x.id, qty: x.qty })),
+        },
       });
       setAppliedPromo(data.promo);
       setPromoInput(data.promo.code);
-      notify(`Promo ${data.promo.code} applied — you saved ${money(data.discount)}!`, "success");
+      const parts = [];
+      if (data.discount > 0) parts.push(`you saved ${money(data.discount)}`);
+      if (data.free_shipping) parts.push("free delivery unlocked");
+      notify(
+        `Promo ${data.promo.code} applied${parts.length ? ` — ${parts.join(" + ")}` : ""}!`,
+        "success"
+      );
     } catch (err) {
       notify(err.message, "error");
     } finally {
@@ -1001,8 +1016,12 @@ export function Cart() {
                 </div>
                 {appliedPromo && (
                   <div className="mt-2 flex items-center justify-between rounded-lg bg-[#f3ebff] px-3 py-1.5 text-[11px] font-bold text-vibe">
-                    <span className="flex items-center gap-1">
+                    <span className="flex flex-wrap items-center gap-1">
                       <Tag size={12} /> {appliedPromo.code} active
+                      {appliedPromo.free_shipping && <span>· Free Delivery</span>}
+                      {appliedPromo.max_discount_amount && (
+                        <span>· Cap {money(appliedPromo.max_discount_amount)}</span>
+                      )}
                     </span>
                     <button
                       type="button"
@@ -1132,13 +1151,18 @@ export function Checkout() {
       .catch(() => {});
   }, [form.city, totalWeightGrams, subtotal, cart.length]);
 
-  const delivery = cart.length === 0 ? 0 : Number(shippingQuote.fee ?? (subtotal >= 3000 ? 0 : 250));
+  const promoEligible = Boolean(appliedPromo && subtotal >= appliedPromo.min_order);
+  const freeShipByPromo = Boolean(promoEligible && appliedPromo.free_shipping);
+  const delivery = cart.length === 0 || freeShipByPromo ? 0 : Number(shippingQuote.fee ?? (subtotal >= 3000 ? 0 : 250));
   let discount = 0;
-  if (appliedPromo && subtotal >= appliedPromo.min_order) {
-    discount =
+  if (promoEligible) {
+    const raw =
       appliedPromo.type === "percent"
-        ? Math.round((subtotal * appliedPromo.value) / 100)
+        ? Math.round((subtotal * Math.min(90, appliedPromo.value)) / 100)
         : Math.min(subtotal, appliedPromo.value);
+    discount = appliedPromo.max_discount_amount
+      ? Math.min(raw, appliedPromo.max_discount_amount)
+      : raw;
   }
   const total = Math.max(0, subtotal - discount) + delivery;
 
@@ -1201,7 +1225,7 @@ export function Checkout() {
         payment_method: payment,
         payment_reference: paymentRef,
         cod_verification_token: payment === "cod" ? codToken : "",
-        promo_code: discount > 0 ? appliedPromo.code : "",
+        promo_code: appliedPromo?.code && (discount > 0 || appliedPromo.free_shipping) ? appliedPromo.code : "",
         items: cart.map((x) => ({ id: x.id, qty: x.qty })),
       };
       const sig = JSON.stringify(orderBody);

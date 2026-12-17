@@ -108,8 +108,14 @@ export function AdminDashboard() {
     type: "percent",
     value: 10,
     min_order: 2000,
+    max_discount_amount: "",
     usage_limit: "",
     per_user_limit: 1,
+    starts_at: "",
+    expires_at: "",
+    first_order_only: false,
+    free_shipping: false,
+    description: "",
   });
   const [reviews, setReviews] = useState([]);
   const [orderRequests, setOrderRequests] = useState([]);
@@ -543,11 +549,33 @@ export function AdminDashboard() {
           type: promoForm.type,
           value: Math.round(Number(promoForm.value)),
           min_order: Math.round(Number(promoForm.min_order || 0)),
+          max_discount_amount:
+            promoForm.max_discount_amount === ""
+              ? null
+              : Math.round(Number(promoForm.max_discount_amount)),
           usage_limit: promoForm.usage_limit === "" ? null : Math.round(Number(promoForm.usage_limit)),
           per_user_limit: Math.max(1, Math.round(Number(promoForm.per_user_limit || 1))),
+          starts_at: promoForm.starts_at ? new Date(promoForm.starts_at).toISOString() : null,
+          expires_at: promoForm.expires_at ? new Date(promoForm.expires_at).toISOString() : null,
+          first_order_only: Boolean(promoForm.first_order_only),
+          free_shipping: Boolean(promoForm.free_shipping),
+          description: String(promoForm.description || "").trim(),
         },
       });
-      setPromoForm({ code: "", type: "percent", value: 10, min_order: 2000, usage_limit: "", per_user_limit: 1 });
+      setPromoForm({
+        code: "",
+        type: "percent",
+        value: 10,
+        min_order: 2000,
+        max_discount_amount: "",
+        usage_limit: "",
+        per_user_limit: 1,
+        starts_at: "",
+        expires_at: "",
+        first_order_only: false,
+        free_shipping: false,
+        description: "",
+      });
       notify("Promo code created!", "success");
       loadAll();
     } catch (err) {
@@ -1432,6 +1460,62 @@ export function AdminDashboard() {
                       className="mt-1 w-full rounded-lg border border-[#e8e1ee] px-3 py-2 text-xs outline-none focus:border-vibe"
                     />
                   </label>
+                  <label className="block text-xs font-bold">
+                    Max discount cap (Rs., optional)
+                    <input
+                      type="number"
+                      min={1}
+                      value={promoForm.max_discount_amount}
+                      onChange={(e) => setPromoForm({ ...promoForm, max_discount_amount: e.target.value })}
+                      placeholder="e.g. 500"
+                      className="mt-1 w-full rounded-lg border border-[#e8e1ee] px-3 py-2 text-xs outline-none focus:border-vibe"
+                    />
+                  </label>
+                  <label className="block text-xs font-bold">
+                    Description (optional)
+                    <input
+                      value={promoForm.description}
+                      onChange={(e) => setPromoForm({ ...promoForm, description: e.target.value })}
+                      placeholder="Eid weekend special"
+                      className="mt-1 w-full rounded-lg border border-[#e8e1ee] px-3 py-2 text-xs outline-none focus:border-vibe"
+                    />
+                  </label>
+                  <label className="block text-xs font-bold">
+                    Starts at (optional)
+                    <input
+                      type="datetime-local"
+                      value={promoForm.starts_at}
+                      onChange={(e) => setPromoForm({ ...promoForm, starts_at: e.target.value })}
+                      className="mt-1 w-full rounded-lg border border-[#e8e1ee] px-3 py-2 text-xs outline-none focus:border-vibe"
+                    />
+                  </label>
+                  <label className="block text-xs font-bold">
+                    Expires at (optional)
+                    <input
+                      type="datetime-local"
+                      value={promoForm.expires_at}
+                      onChange={(e) => setPromoForm({ ...promoForm, expires_at: e.target.value })}
+                      className="mt-1 w-full rounded-lg border border-[#e8e1ee] px-3 py-2 text-xs outline-none focus:border-vibe"
+                    />
+                  </label>
+                  <div className="flex flex-wrap items-center gap-4 sm:col-span-2">
+                    <label className="flex items-center gap-2 text-xs font-bold">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(promoForm.first_order_only)}
+                        onChange={(e) => setPromoForm({ ...promoForm, first_order_only: e.target.checked })}
+                      />
+                      First order only
+                    </label>
+                    <label className="flex items-center gap-2 text-xs font-bold">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(promoForm.free_shipping)}
+                        onChange={(e) => setPromoForm({ ...promoForm, free_shipping: e.target.checked })}
+                      />
+                      Free shipping
+                    </label>
+                  </div>
                 </div>
                 <button className="mt-4 w-full rounded-lg bg-vibe py-2.5 text-xs font-extrabold text-white transition hover:bg-indigo">
                   ADD PROMO CODE
@@ -1444,14 +1528,36 @@ export function AdminDashboard() {
                   {promos.map((pr) => (
                     <div
                       key={pr.id}
-                      className="flex items-center justify-between rounded-xl border border-[#eee8f3] p-3 text-xs"
+                      className="flex items-center justify-between gap-3 rounded-xl border border-[#eee8f3] p-3 text-xs"
                     >
                       <div>
-                        <b className="font-display text-sm text-vibe">{pr.code}</b>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <b className="font-display text-sm text-vibe">{pr.code}</b>
+                          {pr.first_order_only && (
+                            <span className="rounded bg-[#f3ebff] px-1.5 py-0.5 text-[9px] font-extrabold text-vibe">
+                              FIRST ORDER
+                            </span>
+                          )}
+                          {pr.free_shipping && (
+                            <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[9px] font-extrabold text-emerald-800">
+                              FREE SHIPPING
+                            </span>
+                          )}
+                        </div>
                         <p className="text-[11px] text-[#777]">
-                          {pr.type === "percent" ? `${pr.value}% off` : `${money(pr.value)} off`} ·
+                          {pr.type === "percent" ? `${pr.value}% off` : `${money(pr.value)} off`}
+                          {pr.max_discount_amount ? ` (cap ${money(pr.max_discount_amount)})` : ""} ·
                           Min {money(pr.min_order)} · Used {pr.usage_count}{pr.usage_limit ? `/${pr.usage_limit}` : ""}× · {pr.per_user_limit}/customer
                         </p>
+                        {(pr.starts_at || pr.expires_at || (pr.category_ids?.length > 0) || (pr.product_ids?.length > 0)) && (
+                          <p className="mt-0.5 text-[10px] text-[#8c8495]">
+                            {pr.starts_at ? `From ${String(pr.starts_at).slice(0, 10)}` : ""}
+                            {pr.starts_at && pr.expires_at ? " · " : ""}
+                            {pr.expires_at ? `Expires ${String(pr.expires_at).slice(0, 10)}` : ""}
+                            {pr.category_ids?.length ? ` · ${pr.category_ids.length} categories` : ""}
+                            {pr.product_ids?.length ? ` · ${pr.product_ids.length} products` : ""}
+                          </p>
+                        )}
                       </div>
                       <div className="flex items-center gap-2">
                         <button

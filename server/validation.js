@@ -221,6 +221,18 @@ export const createReviewBodySchema = z
   .strict();
 
 // ================= PROMO & NEWSLETTER SCHEMAS =================
+const promoValidateItemSchema = z
+  .object({
+    id: z.number().int().positive().optional(),
+    product_id: z.number().int().positive().optional(),
+    qty: z.number().int().min(1).max(99).optional(),
+    quantity: z.number().int().min(1).max(99).optional(),
+  })
+  .strict()
+  .refine((v) => v.id !== undefined || v.product_id !== undefined, {
+    message: "Each item must include a product id.",
+  });
+
 export const validatePromoBodySchema = z
   .object({
     code: z
@@ -234,6 +246,7 @@ export const validatePromoBodySchema = z
       .int("Subtotal must be a whole PKR integer.")
       .min(0, "Subtotal cannot be negative.")
       .max(100_000_000, "Subtotal exceeds allowed limit."),
+    items: z.array(promoValidateItemSchema).max(50).optional(),
   })
   .strict();
 
@@ -629,6 +642,14 @@ export const updateOrderBodySchema = z
     }
   );
 
+const optionalIsoDateSchema = z
+  .string()
+  .trim()
+  .refine((v) => !v || !Number.isNaN(Date.parse(v)), "Invalid date/time.")
+  .transform((v) => (v ? new Date(v).toISOString() : null))
+  .nullable()
+  .optional();
+
 export const createPromoBodySchema = z
   .object({
     code: z
@@ -656,6 +677,20 @@ export const createPromoBodySchema = z
       .max(10_000_000, "Minimum order exceeds allowed limit.")
       .optional()
       .default(0),
+    max_discount_amount: z
+      .number({ message: "Max discount must be an integer." })
+      .int()
+      .min(1)
+      .max(10_000_000)
+      .nullable()
+      .optional(),
+    starts_at: optionalIsoDateSchema,
+    expires_at: optionalIsoDateSchema,
+    first_order_only: booleanOrBitSchema.optional().default(false),
+    free_shipping: booleanOrBitSchema.optional().default(false),
+    description: z.string().trim().max(240).optional().default(""),
+    category_ids: z.array(z.number().int().positive()).max(100).optional().default([]),
+    product_ids: z.array(z.number().int().positive()).max(500).optional().default([]),
     usage_limit: z
       .number({ message: "Usage limit must be an integer." })
       .int()
@@ -680,11 +715,30 @@ export const createPromoBodySchema = z
         message: "Percent discount cannot exceed 90%.",
       });
     }
+    if (
+      val.starts_at &&
+      val.expires_at &&
+      new Date(val.expires_at).getTime() <= new Date(val.starts_at).getTime()
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["expires_at"],
+        message: "Expiry date must be after start date.",
+      });
+    }
   });
 
 export const updatePromoBodySchema = z
   .object({
-    active: booleanOrBitSchema,
+    active: booleanOrBitSchema.optional(),
+    max_discount_amount: z.number().int().min(1).max(10_000_000).nullable().optional(),
+    starts_at: optionalIsoDateSchema,
+    expires_at: optionalIsoDateSchema,
+    first_order_only: booleanOrBitSchema.optional(),
+    free_shipping: booleanOrBitSchema.optional(),
+    description: z.string().trim().max(240).optional(),
+    category_ids: z.array(z.number().int().positive()).max(100).optional(),
+    product_ids: z.array(z.number().int().positive()).max(500).optional(),
   })
   .strict();
 
