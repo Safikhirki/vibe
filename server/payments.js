@@ -1,7 +1,9 @@
 import "./env.js";
 import crypto from "node:crypto";
 
-export const GATEWAY_METHODS = new Set(["safepay", "jazzcash", "easypaisa"]);
+// No gateway is enabled until an official, reviewed signature implementation
+// can be confirmed for the merchant account/API in use.
+export const GATEWAY_METHODS = new Set();
 
 function getAppBaseUrl() {
   return String(process.env.APP_BASE_URL || "http://localhost:5173")
@@ -9,16 +11,8 @@ function getAppBaseUrl() {
     .replace(/\/+$/, "");
 }
 
-function getDevWebhookSecret() {
-  const base =
-    process.env.VIBE_JWT_SECRET || "vibe-local-dev-gateway-secret-only";
-  return crypto
-    .createHmac("sha256", base)
-    .update("vibe-pk-dev-gateway-webhook-v1")
-    .digest("hex");
-}
-
 export function isGatewayConfigured(gateway) {
+  if (!GATEWAY_METHODS.has(gateway)) return false;
   if (gateway === "safepay") {
     return Boolean(
       (process.env.SAFEPAY_API_KEY || "").trim() &&
@@ -50,10 +44,7 @@ export function getGatewayWebhookSecret(gateway) {
   if (gateway === "easypaisa" && process.env.EASYPAISA_HASH_KEY) {
     return process.env.EASYPAISA_HASH_KEY.trim();
   }
-  if (process.env.NODE_ENV === "production") {
-    return "";
-  }
-  return getDevWebhookSecret();
+  return "";
 }
 
 export function computeHmacHex(secret, payloadString) {
@@ -75,6 +66,14 @@ export function timingSafeHexEqual(a, b) {
   } catch {
     return false;
   }
+}
+
+export function paymentWebhookMatchesOrder({ amount, currency, orderTotal }) {
+  return (
+    Number.isFinite(Number(amount)) &&
+    String(currency || "").trim().toUpperCase() === "PKR" &&
+    Number(amount) === Number(orderTotal)
+  );
 }
 
 export function verifyGatewayWebhook({ gateway, rawBody, headers, body }) {

@@ -76,6 +76,7 @@ import {
   computeHmacHex,
   getGatewayWebhookSecret,
   isGatewayConfigured,
+  paymentWebhookMatchesOrder,
 } from "./payments.js";
 import {
   recordAuditLog,
@@ -1564,6 +1565,16 @@ app.post(
       items,
     } = req.validated.body;
 
+    const onlinePaymentMethods = new Set(["safepay", "jazzcash", "easypaisa"]);
+    if (onlinePaymentMethods.has(String(payment_method).toLowerCase())) {
+      if (
+        process.env.ENABLE_ONLINE_PAYMENTS !== "true" ||
+        !GATEWAY_METHODS.has(String(payment_method).toLowerCase())
+      ) {
+        return res.status(400).json({ error: "Online payments are currently disabled." });
+      }
+    }
+
     // Merge quantities by (product_id, variant_id || 0)
     const qtyByKey = new Map();
     for (const raw of items) {
@@ -2314,6 +2325,33 @@ async function processVerifiedGatewayPayment(client, { gateway, orderNumber, eve
   }
 
   const order = orderRes.rows[0];
+  const amountRaw =
+    payload?.amount ??
+    payload?.total_amount ??
+    payload?.data?.amount ??
+    payload?.data?.total_amount;
+  const currency = String(
+    payload?.currency ||
+      payload?.data?.currency ||
+      ""
+  ).toUpperCase();
+  if (!paymentWebhookMatchesOrder({ amount: amountRaw, currency, orderTotal: order.total_amount })) {
+    throw new AppError(400, "Webhook amount or currency does not match the order.");
+  }
+
+  if (order.status === "cancelled") {
+    await recordAuditLog(client, {
+      admin: null,
+      ip: "",
+      action: "payment.cancelled_order_webhook",
+      entityType: "order",
+      entityId: String(order.id),
+      summary: `Paid webhook received for cancelled order ${orderNumber}; requires admin review.`,
+      changes: { gateway, event_id: eventId, amount: Number(amountRaw), currency },
+    });
+    return { cancelledForAdminReview: true, orderId: order.id };
+  }
+
   await client.query(
     `UPDATE payments
      SET status = 'paid',
@@ -2411,9 +2449,10 @@ app.post("/api/payments/webhook/:gateway", async (req, res) => {
   )
     .trim()
     .toUpperCase();
-  const eventId = String(
-    body.event_id || body.id || body.tracker || `${gateway}-${orderNumber}-${Date.now()}`
-  ).trim();
+  const eventId = String(body.event_id || body.id || body.tracker || "").trim();
+  if (!eventId) {
+    return res.status(400).json({ error: "Webhook event id is required." });
+  }
   const transactionRef = String(
     body.transaction_ref || body.tracker || body.pp_TxnRefNo || eventId
   ).trim();
@@ -2468,7 +2507,11 @@ app.post("/api/payments/webhook/:gateway", async (req, res) => {
 
 // Dev-only sandbox webhook simulator: signs a payload server-side and invokes the webhook verifier
 app.post("/api/payments/sandbox/complete", orderIpLimiter, async (req, res) => {
-  if (process.env.NODE_ENV === "production") {
+  if (
+    process.env.NODE_ENV !== "development" ||
+    process.env.ENABLE_PAYMENT_SANDBOX !== "true" ||
+    process.env.ENABLE_ONLINE_PAYMENTS !== "true"
+  ) {
     return res.status(404).json({ error: "Not found." });
   }
   const gateway = String(req.body?.gateway || "").trim().toLowerCase();
@@ -2488,6 +2531,8 @@ app.post("/api/payments/sandbox/complete", orderIpLimiter, async (req, res) => {
     order_number: orderNumber,
     transaction_ref: `TXN-${gateway.toUpperCase()}-${Date.now().toString().slice(-6)}`,
     status: "paid",
+    amount: Number(req.body?.amount),
+    currency: "PKR",
   };
   const rawPayload = JSON.stringify(payload);
   const sig = computeHmacHex(secret, rawPayload);

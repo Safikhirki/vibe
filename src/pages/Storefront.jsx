@@ -1436,9 +1436,13 @@ export function Checkout() {
             <div className="space-y-3">
               {[
                 ["cod", "Cash on Delivery (COD)", "Pay in cash at your doorstep anywhere in Pakistan (phone OTP required)."],
-                ["safepay", "Safepay (Card / Bank / Wallet)", "Instant online checkout via Safepay — verified automatically by webhook."],
-                ["jazzcash", "JazzCash Mobile Wallet", "Pay online via JazzCash gateway or enter TID below."],
-                ["easypaisa", "Easypaisa Mobile Wallet", "Pay online via Easypaisa gateway or enter TID below."],
+                ...(import.meta.env.VITE_ENABLE_ONLINE_PAYMENTS === "true"
+                  ? [
+                      ["safepay", "Safepay (Card / Bank / Wallet)", "Instant online checkout via Safepay — verified automatically by webhook."],
+                      ["jazzcash", "JazzCash Mobile Wallet", "Pay online via JazzCash gateway or enter TID below."],
+                      ["easypaisa", "Easypaisa Mobile Wallet", "Pay online via Easypaisa gateway or enter TID below."],
+                    ]
+                  : []),
                 ["bank", "Bank Transfer (IBFT / Raast)", "Meezan Bank IBAN: PK36MEZN0002340108423000 · Title: VIBE.PK"],
               ].map(([key, title, desc]) => (
                 <label

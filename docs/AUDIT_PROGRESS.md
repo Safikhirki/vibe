@@ -24,3 +24,12 @@ Repository-wide audit progress for numbered items. Items 1-6 and final self-audi
 - Added per-phone request limits, cooldown, failed-attempt lock and migration 006.
 - dev_otp/logging are gated on NODE_ENV exactly development.
 - Tests: cod-otp.test.js 3 passed; stock.test.js 2 passed; migrations 4 passed.
+
+## Item 4 - Payments
+- Status: done for enforced controls; gateways disabled pending official reviewed signatures.
+- ENABLE_ONLINE_PAYMENTS default false and online methods hidden/rejected.
+- Sandbox complete requires NODE_ENV exactly development, ENABLE_PAYMENT_SANDBOX=true and ENABLE_ONLINE_PAYMENTS=true.
+- Removed hardcoded webhook secret fallback. Webhooks require event id and amount/currency match.
+- Cancelled paid webhooks are recorded for admin review and not marked paid.
+- Safepay, JazzCash and Easypaisa kept disabled because no confirmed official implementation/signature scheme in repository context; this is an explicit decision, not a live integration claim.
+- Tests: payments.test.js 3 passed.
