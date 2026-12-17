@@ -41,3 +41,9 @@ Repository-wide audit progress for numbered items. Items 1-6 and final self-audi
 - CI has PostgreSQL 16 service, migrations, tests, lint, audit and build steps.
 - API test harness and cases for weak/extra fields, lockout, HttpOnly cookies, tracking privacy, cross-customer access, admin authorization, removed admin, COD OTP, oversell, idem and promo limit were added.
 - API tests were not runnable in this local role: current PostgreSQL role lacks CREATEDB and throwaway vibe_pk_api_test database does not exist (permission denied 42501). This is explicitly not run/passed. CI postgres superuser should allow.
+
+## Item 6 - Small items
+- Status: done for env/dead-code pass in this scope.
+- Added test database variables to .env.example.
+- ESLint pass found no remaining server unused-variable warnings after removal.
+- No TODO/FIXME/HACK markers found in server/src in this pass.
