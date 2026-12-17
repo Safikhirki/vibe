@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useState } from "rea
 import { apiFetch } from "../api";
 
 const INITIAL_PRODUCTS = [
-  { id: 1, sku: "VB-HD-001", name: "Aura LED Desk Lamp", category: "Home Decor", price: 2999, was: 3999, stock: 24, emoji: "💡", tag: "BESTSELLER", rating: 4.9, description: "A sculptural glow-up for your desk, bedside or reading corner. Minimal design, warm lighting and a compact footprint.", color: "bg-[#F1E7FF]", featured: 1, active: 1 },
+  { id: 1, sku: "VB-HD-001", name: "Aura LED Desk Lamp", category: "Home Decor", price: 2999, was: 3999, stock: 24, emoji: "💡", tag: "BEST PRICE", rating: 4.9, description: "A sculptural glow-up for your desk, bedside or reading corner. Minimal design, warm lighting and a compact footprint.", color: "bg-[#F1E7FF]", featured: 1, active: 1 },
   { id: 2, sku: "VB-KT-002", name: "Air Fryer 3.5L", category: "Kitchen", price: 18999, was: 21999, stock: 9, emoji: "🍟", tag: "HOT PICK", rating: 4.8, description: "Crispy favourites with less oil. A compact everyday kitchen essential with easy controls and a generous basket.", color: "bg-[#F4F2DF]", featured: 1, active: 1 },
   { id: 3, sku: "VB-HD-003", name: "Mini Ceramic Vase", category: "Home Decor", price: 1499, was: 1899, stock: 32, emoji: "🏺", tag: "JUST DROPPED", rating: 4.7, description: "A playful statement piece for shelves, desks and coffee tables. Looks good solo or styled with your favourite stems.", color: "bg-[#FCEAF4]", featured: 1, active: 1 },
   { id: 4, sku: "VB-EE-004", name: "Flexi Desk Organizer", category: "Everyday Essentials", price: 1999, was: 2499, stock: 18, emoji: "🗃️", tag: "VIBE PICK", rating: 4.8, description: "Give your everyday setup a reset. Smart compartments keep stationery, tech and little essentials in their place.", color: "bg-[#EAF2E1]", featured: 1, active: 1 },
@@ -36,6 +36,14 @@ export function StoreProvider({ children }) {
     }
   });
   const [appliedPromo, setAppliedPromo] = useState(null);
+  const [buckets, setBuckets] = useState([]);
+  const [appliedBuckets, setAppliedBuckets] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem("vibe_buckets") || "[]");
+    } catch {
+      return [];
+    }
+  });
   const [toast, setToast] = useState(null);
 
   const notify = useCallback((message, tone = "dark") => {
@@ -48,11 +56,24 @@ export function StoreProvider({ children }) {
     return () => clearTimeout(t);
   }, [toast]);
 
+  const refreshBuckets = useCallback(async () => {
+    try {
+      const data = await apiFetch("/api/buckets");
+      if (Array.isArray(data.buckets)) {
+        setBuckets(data.buckets);
+      }
+    } catch (err) {
+      console.error("Failed to fetch buckets:", err);
+    }
+  }, []);
+
   const refreshProducts = useCallback(async () => {
     try {
       setLoadingProducts(true);
       const data = await apiFetch("/api/products?limit=48");
-      setProducts(data.products || []);
+      if (Array.isArray(data.products) && data.products.length > 0) {
+        setProducts(data.products);
+      }
     } catch (err) {
       console.error("Failed to fetch products:", err);
     } finally {
@@ -73,7 +94,8 @@ export function StoreProvider({ children }) {
 
   useEffect(() => {
     refreshProducts();
-  }, [refreshProducts]);
+    refreshBuckets();
+  }, [refreshProducts, refreshBuckets]);
 
   // Restore session from HttpOnly cookies (with transparent refresh fallback in apiFetch)
   useEffect(() => {
@@ -112,6 +134,35 @@ export function StoreProvider({ children }) {
     setCart(next);
     localStorage.setItem("vibe_cart", JSON.stringify(next));
   };
+
+  const persistBuckets = (next) => {
+    setAppliedBuckets(next);
+    localStorage.setItem("vibe_buckets", JSON.stringify(next));
+  };
+
+  // Automatically drop any applied bucket whose required items/quantities are no longer in the bag
+  useEffect(() => {
+    if (!appliedBuckets.length) return;
+    const qtyByProd = new Map();
+    for (const item of cart) {
+      qtyByProd.set(item.id, (qtyByProd.get(item.id) || 0) + Number(item.qty || 0));
+    }
+    const remaining = appliedBuckets.filter((b) => {
+      const reqItems = Array.isArray(b.items) ? b.items : [];
+      if (!reqItems.length) return false;
+      return reqItems.every((ri) => {
+        const pid = Number(ri.product_id);
+        const need = Number(ri.quantity || 1);
+        const avail = qtyByProd.get(pid) || 0;
+        if (avail < need) return false;
+        qtyByProd.set(pid, avail - need);
+        return true;
+      });
+    });
+    if (remaining.length !== appliedBuckets.length) {
+      persistBuckets(remaining);
+    }
+  }, [cart, appliedBuckets]);
 
   const persistWish = (next) => {
     setWishlist(next);
@@ -173,6 +224,57 @@ export function StoreProvider({ children }) {
     notify(`Added ${live.name} to your bag ✨`, "success");
   };
 
+  const addBucket = (bucket) => {
+    if (!bucket || !Array.isArray(bucket.items) || !bucket.items.length) return;
+    // Check stock for all items in the bucket first
+    const nextCart = cart.map((c) => ({ ...c }));
+    for (const ri of bucket.items) {
+      const live = products.find((p) => p.id === ri.product_id) || ri;
+      const needQty = Number(ri.quantity || 1);
+      if (Number(live.stock || 0) <= 0) {
+        notify(`"${live.name}" in this bucket is out of stock.`, "error");
+        return;
+      }
+      const existing = nextCart.find((x) => x.id === live.id);
+      const currentQty = existing ? existing.qty : 0;
+      if (currentQty + needQty > Number(live.stock || 0)) {
+        notify(`Not enough stock for "${live.name}" (${live.stock} left).`, "error");
+        return;
+      }
+      if (existing) {
+        existing.qty += needQty;
+      } else {
+        nextCart.push({ ...live, qty: needQty });
+      }
+    }
+    persistCart(nextCart);
+    const alreadyIds = appliedBuckets.filter((b) => b.id === bucket.id);
+    if (alreadyIds.length === 0) {
+      persistBuckets([
+        ...appliedBuckets,
+        {
+          id: bucket.id,
+          name: bucket.name,
+          bundle_price: Number(bucket.bundle_price),
+          original_total: Number(bucket.original_total),
+          savings: Number(bucket.savings),
+          delivery_fee: bucket.delivery_fee === null || bucket.delivery_fee === undefined ? null : Number(bucket.delivery_fee),
+          items: bucket.items.map((it) => ({
+            product_id: it.product_id,
+            name: it.name,
+            quantity: Number(it.quantity || 1),
+          })),
+        },
+      ]);
+    }
+    notify(`Added "${bucket.name}" bucket — saving Rs. ${Number(bucket.savings || 0).toLocaleString()}!`, "success");
+  };
+
+  const removeBucket = (bucketId) => {
+    persistBuckets(appliedBuckets.filter((b) => b.id !== bucketId));
+    notify("Removed bucket deal from bag");
+  };
+
   const toggleWish = async (id) => {
     const exists = wishlist.includes(id);
     const next = exists ? wishlist.filter((x) => x !== id) : [...wishlist, id];
@@ -212,6 +314,7 @@ export function StoreProvider({ children }) {
 
   const clearCart = () => {
     persistCart([]);
+    persistBuckets([]);
     setAppliedPromo(null);
   };
 
@@ -316,6 +419,11 @@ export function StoreProvider({ children }) {
         clearCart,
         appliedPromo,
         setAppliedPromo,
+        buckets,
+        refreshBuckets,
+        appliedBuckets,
+        addBucket,
+        removeBucket,
         toast,
         notify,
       }}

@@ -48,6 +48,14 @@ export function logServerError(req, context, err) {
 // ================= HELMET + CONTENT SECURITY POLICY =================
 export function createHelmetMiddleware() {
   const isProd = process.env.NODE_ENV === "production";
+  const baseUrl = (
+    process.env.APP_BASE_URL ||
+    process.env.PUBLIC_URL ||
+    process.env.APP_URL ||
+    ""
+  ).trim().toLowerCase();
+  const useHttpsSecurity = isProd && baseUrl.startsWith("https://");
+
   return helmet({
     contentSecurityPolicy: {
       directives: {
@@ -61,9 +69,10 @@ export function createHelmetMiddleware() {
         baseUri: ["'self'"],
         frameAncestors: ["'none'"],
         formAction: ["'self'"],
-        upgradeInsecureRequests: isProd ? [] : null,
+        upgradeInsecureRequests: useHttpsSecurity ? [] : null,
       },
     },
+    hsts: useHttpsSecurity ? undefined : false,
     crossOriginEmbedderPolicy: false,
     referrerPolicy: { policy: "strict-origin-when-cross-origin" },
   });

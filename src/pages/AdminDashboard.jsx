@@ -19,6 +19,12 @@ import {
   ShieldCheck,
   History,
   Truck,
+  Download,
+  UploadCloud,
+  ChevronDown,
+  ChevronUp,
+  Eye,
+  Boxes,
 } from "lucide-react";
 import { useStore } from "../context/StoreContext";
 import {
@@ -29,13 +35,17 @@ import {
   STATUS_STYLES,
   PAYMENT_LABELS,
 } from "../api";
+import { RichTextEditor } from "../components/RichTextEditor";
 
 const EMPTY_PRODUCT = {
   name: "",
   sku: "",
   category: "Home Decor",
   price: 2499,
-  was: 2999,
+  was: 2499,
+  basePrice: 2499,
+  discountType: "",
+  discountValue: "",
   stock: 15,
   emoji: "✨",
   image_url: "",
@@ -45,6 +55,36 @@ const EMPTY_PRODUCT = {
   featured: true,
   active: true,
 };
+
+const EMPTY_BUCKET = {
+  name: "",
+  description: "",
+  bundle_price: "",
+  delivery_fee: "",
+  badge_tag: "BUNDLE DEAL",
+  color: "bg-[#F1E7FF]",
+  active: true,
+  featured: true,
+  items: [], // [{ product_id, quantity }]
+};
+
+function computePricingFromDraft(draft) {
+  const base = Math.max(0, Math.round(Number(draft?.basePrice ?? draft?.price ?? 0)));
+  const type = draft?.discountType || "";
+  const val = Number(draft?.discountValue || 0);
+  if (type === "percent" && val > 0 && base > 0) {
+    const pct = Math.min(99, val);
+    const finalPrice = Math.max(1, Math.round(base * (1 - pct / 100)));
+    return { basePrice: base, finalPrice, was: base, savings: base - finalPrice, pct: Math.round(pct) };
+  }
+  if (type === "fixed" && val > 0 && base > 0) {
+    const off = Math.min(Math.max(0, base - 1), Math.round(val));
+    const finalPrice = Math.max(1, base - off);
+    const pct = base > 0 ? Math.round((off / base) * 100) : 0;
+    return { basePrice: base, finalPrice, was: base, savings: off, pct };
+  }
+  return { basePrice: base, finalPrice: base, was: base, savings: 0, pct: 0 };
+}
 
 function formatAuditDiff(changes) {
   if (!changes || typeof changes !== "object") return [];
@@ -83,11 +123,19 @@ export function AdminDashboard() {
   const [stats, setStats] = useState(null);
   const [orders, setOrders] = useState([]);
   const [adminProducts, setAdminProducts] = useState([]);
+  const [buckets, setBuckets] = useState([]);
   const [customers, setCustomers] = useState([]);
   const [promos, setPromos] = useState([]);
   const [subscribers, setSubscribers] = useState([]);
   const [auditLogs, setAuditLogs] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [dummyBusy, setDummyBusy] = useState("");
+
+  // Bucket form state
+  const [bucketForm, setBucketForm] = useState(EMPTY_BUCKET);
+  const [editingBucketId, setEditingBucketId] = useState(null);
+  const [bucketProdSearch, setBucketProdSearch] = useState("");
+  const [savingBucket, setSavingBucket] = useState(false);
 
   // Filters
   const [orderStatusFilter, setOrderStatusFilter] = useState("all");
@@ -101,6 +149,9 @@ export function AdminDashboard() {
   const [productModalOpen, setProductModalOpen] = useState(false);
   const [savingProduct, setSavingProduct] = useState(false);
   const [uploadingImages, setUploadingImages] = useState(false);
+  const [galleryDragging, setGalleryDragging] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewTab, setPreviewTab] = useState("card");
   const [variantDraft, setVariantDraft] = useState({
     sku: "",
     size: "",
@@ -158,7 +209,7 @@ export function AdminDashboard() {
     if (user?.role !== "admin") return;
     setLoading(true);
     try {
-      const [s, o, p, c, pr, sub, al, rv, orq, sr] = await Promise.all([
+      const [s, o, p, c, pr, sub, al, rv, orq, sr, bk] = await Promise.all([
         apiFetch("/api/admin/stats"),
         apiFetch("/api/admin/orders"),
         apiFetch("/api/admin/products"),
@@ -169,6 +220,7 @@ export function AdminDashboard() {
         apiFetch("/api/admin/reviews"),
         apiFetch("/api/admin/order-requests"),
         apiFetch("/api/admin/shipping-rates"),
+        apiFetch("/api/admin/buckets"),
       ]);
       setStats(s);
       setOrders(o.orders || []);
@@ -180,6 +232,7 @@ export function AdminDashboard() {
       setReviews(rv.reviews || []);
       setOrderRequests(orq.requests || []);
       setShippingRates(sr.rates || []);
+      setBuckets(bk.buckets || []);
     } catch (err) {
       notify(err.message, "error");
     } finally {
@@ -403,13 +456,24 @@ export function AdminDashboard() {
   };
 
   const openNewProduct = () => {
-    setEditingProduct({ ...EMPTY_PRODUCT });
+    setEditingProduct({
+      ...EMPTY_PRODUCT,
+      basePrice: EMPTY_PRODUCT.price,
+      discountType: "",
+      discountValue: "",
+    });
     setProductModalOpen(true);
   };
 
   const openEditProduct = (p) => {
+    const price = Number(p.price || 0);
+    const was = Number(p.was || price);
+    const hasDiscount = was > price;
     setEditingProduct({
       ...p,
+      basePrice: hasDiscount ? was : price,
+      discountType: hasDiscount ? "fixed" : "",
+      discountValue: hasDiscount ? was - price : "",
       featured: Boolean(p.featured),
       active: Boolean(p.active),
     });
@@ -492,6 +556,7 @@ export function AdminDashboard() {
     e.preventDefault();
     setSavingProduct(true);
     try {
+      const { finalPrice, was } = computePricingFromDraft(editingProduct);
       const payload = {
         name: String(editingProduct.name || "").trim(),
         ...(String(editingProduct.sku || "").trim()
@@ -499,8 +564,8 @@ export function AdminDashboard() {
           : {}),
         category: String(editingProduct.category || "Home Decor").trim(),
         description: String(editingProduct.description || "").trim(),
-        price: Math.round(Number(editingProduct.price)),
-        was: Math.round(Number(editingProduct.was ?? editingProduct.price)),
+        price: finalPrice,
+        was,
         stock: Math.floor(Number(editingProduct.stock ?? 0)),
         emoji: String(editingProduct.emoji || "✨").trim() || "✨",
         image_url: String(editingProduct.image_url || "").trim(),
@@ -543,6 +608,62 @@ export function AdminDashboard() {
       refreshProducts();
     } catch (err) {
       notify(err.message, "error");
+    }
+  };
+
+  const handleImportDummyProducts = async () => {
+    setDummyBusy("import");
+    try {
+      const res = await apiFetch("/api/admin/dummy-products/import", {
+        method: "POST",
+        body: {},
+      });
+      const added = Number(res.imported || 0);
+      const reactivated = Number(res.reactivated || 0);
+      if (added === 0 && reactivated === 0) {
+        notify("All dummy products are already imported.", "info");
+      } else {
+        notify(
+          `Imported ${added} dummy product${added === 1 ? "" : "s"}${
+            reactivated ? ` (${reactivated} reactivated)` : ""
+          } across ${res.categories || 12} categories!`,
+          "success"
+        );
+      }
+      await Promise.all([loadAll(), refreshProducts()]);
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setDummyBusy("");
+    }
+  };
+
+  const handleRemoveDummyProducts = async () => {
+    if (!window.confirm("Remove all imported dummy products (SKU: VIBE-DMY-*)?")) {
+      return;
+    }
+    setDummyBusy("remove");
+    try {
+      const res = await apiFetch("/api/admin/dummy-products", {
+        method: "DELETE",
+      });
+      const removed = Number(res.removed || 0);
+      const archived = Number(res.archived || 0);
+      if (removed === 0 && archived === 0) {
+        notify("No dummy products found to remove.", "info");
+      } else {
+        notify(
+          `Removed ${removed} dummy product${removed === 1 ? "" : "s"}${
+            archived ? ` (${archived} archived because of past orders)` : ""
+          }.`,
+          "success"
+        );
+      }
+      await Promise.all([loadAll(), refreshProducts()]);
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setDummyBusy("");
     }
   };
 
@@ -616,6 +737,153 @@ export function AdminDashboard() {
     try {
       await apiFetch(`/api/admin/promos/${promo.id}`, { method: "DELETE" });
       notify(`Deleted promo ${promo.code}`);
+      loadAll();
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
+
+  // Bucket handlers
+  const resetBucketForm = () => {
+    setBucketForm(EMPTY_BUCKET);
+    setEditingBucketId(null);
+    setBucketProdSearch("");
+  };
+
+  const openEditBucket = (b) => {
+    setEditingBucketId(b.id);
+    setBucketForm({
+      name: b.name || "",
+      description: b.description || "",
+      bundle_price: b.bundle_price ?? "",
+      delivery_fee: b.delivery_fee === null || b.delivery_fee === undefined ? "" : b.delivery_fee,
+      badge_tag: b.badge_tag || "BUNDLE DEAL",
+      color: b.color || "bg-[#F1E7FF]",
+      active: Boolean(b.active),
+      featured: Boolean(b.featured),
+      items: (b.items || []).map((it) => ({
+        product_id: Number(it.product_id),
+        quantity: Number(it.quantity) || 1,
+      })),
+    });
+  };
+
+  const toggleBucketProduct = (product) => {
+    setBucketForm((prev) => {
+      const exists = prev.items.some((x) => Number(x.product_id) === Number(product.id));
+      if (exists) {
+        return {
+          ...prev,
+          items: prev.items.filter((x) => Number(x.product_id) !== Number(product.id)),
+        };
+      }
+      return {
+        ...prev,
+        items: [...prev.items, { product_id: Number(product.id), quantity: 1 }],
+      };
+    });
+  };
+
+  const updateBucketItemQty = (productId, delta) => {
+    setBucketForm((prev) => ({
+      ...prev,
+      items: prev.items
+        .map((x) =>
+          Number(x.product_id) === Number(productId)
+            ? { ...x, quantity: Math.max(0, Number(x.quantity) + delta) }
+            : x
+        )
+        .filter((x) => x.quantity > 0),
+    }));
+  };
+
+  const handleSaveBucket = async (e) => {
+    e.preventDefault();
+    if (!bucketForm.name.trim()) {
+      return notify("Bucket name is required.", "error");
+    }
+    if (bucketForm.items.length < 2) {
+      return notify("Please select at least 2 products for a bucket.", "error");
+    }
+    const bundlePriceNum = Math.round(Number(bucketForm.bundle_price));
+    if (!Number.isFinite(bundlePriceNum) || bundlePriceNum < 1) {
+      return notify("Please enter a valid bundle price.", "error");
+    }
+    const deliveryFeePayload =
+      bucketForm.delivery_fee === "" || bucketForm.delivery_fee === null
+        ? null
+        : Math.max(0, Math.round(Number(bucketForm.delivery_fee)));
+
+    setSavingBucket(true);
+    try {
+      const payload = {
+        name: bucketForm.name.trim(),
+        description: bucketForm.description.trim(),
+        bundle_price: bundlePriceNum,
+        delivery_fee: deliveryFeePayload,
+        badge_tag: String(bucketForm.badge_tag || "").trim() || "BUNDLE DEAL",
+        color: bucketForm.color || "bg-[#F1E7FF]",
+        active: Boolean(bucketForm.active),
+        featured: Boolean(bucketForm.featured),
+        items: bucketForm.items.map((x) => ({
+          product_id: Number(x.product_id),
+          quantity: Math.max(1, Math.round(Number(x.quantity) || 1)),
+        })),
+      };
+
+      if (editingBucketId) {
+        await apiFetch(`/api/admin/buckets/${editingBucketId}`, {
+          method: "PUT",
+          body: payload,
+        });
+        notify(`Updated bucket "${payload.name}"`, "success");
+      } else {
+        await apiFetch("/api/admin/buckets", {
+          method: "POST",
+          body: payload,
+        });
+        notify(`Created bucket "${payload.name}"!`, "success");
+      }
+      resetBucketForm();
+      loadAll();
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setSavingBucket(false);
+    }
+  };
+
+  const handleToggleBucket = async (b) => {
+    try {
+      await apiFetch(`/api/admin/buckets/${b.id}`, {
+        method: "PUT",
+        body: {
+          name: b.name,
+          description: b.description || "",
+          bundle_price: Number(b.bundle_price),
+          delivery_fee: b.delivery_fee === null || b.delivery_fee === undefined ? null : Number(b.delivery_fee),
+          badge_tag: b.badge_tag || "BUNDLE DEAL",
+          color: b.color || "bg-[#F1E7FF]",
+          active: !b.active,
+          featured: Boolean(b.featured),
+          items: (b.items || []).map((it) => ({
+            product_id: Number(it.product_id),
+            quantity: Number(it.quantity) || 1,
+          })),
+        },
+      });
+      loadAll();
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
+
+  const handleDeleteBucket = async (b) => {
+    if (!window.confirm(`Delete bucket "${b.name}" permanently?`)) return;
+    try {
+      await apiFetch(`/api/admin/buckets/${b.id}`, { method: "DELETE" });
+      notify(`Deleted bucket "${b.name}"`);
+      if (editingBucketId === b.id) resetBucketForm();
       loadAll();
     } catch (err) {
       notify(err.message, "error");
@@ -708,6 +976,9 @@ export function AdminDashboard() {
   );
 
   const kpis = stats?.kpis || {};
+  const dummyCount = adminProducts.filter(
+    (p) => String(p.sku || "").startsWith("VIBE-DMY-") && p.active
+  ).length;
 
   return (
     <div className="min-h-screen bg-[#fbf9fd]">
@@ -723,7 +994,27 @@ export function AdminDashboard() {
             </h1>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={handleImportDummyProducts}
+              disabled={Boolean(dummyBusy) || loading}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-vibe/25 bg-[#f6efff] px-3.5 py-2.5 text-xs font-extrabold text-vibe transition hover:bg-vibe hover:text-white disabled:opacity-50"
+            >
+              <Download size={14} className={dummyBusy === "import" ? "animate-bounce" : ""} />
+              {dummyBusy === "import" ? "Importing..." : "Import Dummy Products"}
+            </button>
+            <button
+              type="button"
+              onClick={handleRemoveDummyProducts}
+              disabled={Boolean(dummyBusy) || loading}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-extrabold text-rose-700 transition hover:bg-rose-600 hover:text-white disabled:opacity-50"
+            >
+              <Trash2 size={14} />
+              {dummyBusy === "remove"
+                ? "Removing..."
+                : `Remove Dummy Products${dummyCount ? ` (${dummyCount})` : ""}`}
+            </button>
             <button
               onClick={loadAll}
               disabled={loading}
@@ -755,6 +1046,7 @@ export function AdminDashboard() {
             ["overview", "Overview", LayoutDashboard],
             ["orders", `Orders (${orders.length})`, ShoppingBag],
             ["products", `Products & Stock (${adminProducts.length})`, Package],
+            ["buckets", `Buckets (${buckets.length})`, Boxes],
             ["promos", `Promos & Customers`, Users],
             ["shipping", `Requests & Shipping`, Truck],
             ["audit", `Audit & Security (${auditLogs.length})`, ShieldCheck],
@@ -1421,6 +1713,436 @@ export function AdminDashboard() {
             </div>
           </div>
         )}
+
+        {/* ================= BUCKETS / BUNDLE PACKAGES TAB ================= */}
+        {tab === "buckets" && (() => {
+          const bq = bucketProdSearch.trim().toLowerCase();
+          const availableProducts = adminProducts.filter((p) => {
+            if (!p.active) return false;
+            return (
+              !bq ||
+              String(p.name || "").toLowerCase().includes(bq) ||
+              String(p.sku || "").toLowerCase().includes(bq) ||
+              String(p.category || "").toLowerCase().includes(bq)
+            );
+          });
+          const selectedItems = bucketForm.items
+            .map((it) => {
+              const prod = adminProducts.find((p) => Number(p.id) === Number(it.product_id));
+              return prod ? { ...prod, quantity: Number(it.quantity) || 1 } : null;
+            })
+            .filter(Boolean);
+          const originalTotal = selectedItems.reduce(
+            (sum, it) => sum + Number(it.price || 0) * it.quantity,
+            0
+          );
+          const bundlePriceNum = Math.max(0, Math.round(Number(bucketForm.bundle_price || 0)));
+          const savings = bundlePriceNum > 0 ? Math.max(0, originalTotal - bundlePriceNum) : 0;
+          const savingsPct =
+            originalTotal > 0 && savings > 0 ? Math.round((savings / originalTotal) * 100) : 0;
+
+          return (
+            <div className="grid gap-6 lg:grid-cols-[1.05fr_0.95fr]">
+              {/* Create / Edit Bucket Form */}
+              <form
+                onSubmit={handleSaveBucket}
+                className="h-fit space-y-4 rounded-2xl border border-[#eee8f3] bg-white p-6"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="flex items-center gap-2 font-display text-lg font-bold">
+                    <Boxes size={18} className="text-vibe" />
+                    {editingBucketId ? "Edit Value Bucket" : "Create Value Bucket"}
+                  </h2>
+                  {editingBucketId && (
+                    <button
+                      type="button"
+                      onClick={resetBucketForm}
+                      className="text-xs font-bold text-[#68636e] hover:text-ink"
+                    >
+                      Cancel Edit
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="block text-xs font-bold sm:col-span-2">
+                    Bucket Name *
+                    <input
+                      required
+                      value={bucketForm.name}
+                      onChange={(e) => setBucketForm({ ...bucketForm, name: e.target.value })}
+                      placeholder="e.g. Complete Kitchen Upgrade Bucket (4 Items)"
+                      className="mt-1 w-full rounded-lg border border-[#e8e1ee] px-3 py-2 text-xs font-normal outline-none focus:border-vibe"
+                    />
+                  </label>
+
+                  <label className="block text-xs font-bold sm:col-span-2">
+                    Short Description
+                    <textarea
+                      rows={2}
+                      value={bucketForm.description}
+                      onChange={(e) =>
+                        setBucketForm({ ...bucketForm, description: e.target.value })
+                      }
+                      placeholder="Bundle 4 bestselling kitchen items and save Rs. 3,000 + reduced delivery."
+                      className="mt-1 w-full rounded-lg border border-[#e8e1ee] px-3 py-2 text-xs font-normal outline-none focus:border-vibe"
+                    />
+                  </label>
+
+                  <label className="block text-xs font-bold">
+                    Bundle Price (PKR) *
+                    <input
+                      required
+                      type="number"
+                      min={1}
+                      value={bucketForm.bundle_price}
+                      onChange={(e) =>
+                        setBucketForm({ ...bucketForm, bundle_price: e.target.value })
+                      }
+                      placeholder="e.g. 9000"
+                      className="mt-1 w-full rounded-lg border border-[#e8e1ee] px-3 py-2 text-xs outline-none focus:border-vibe"
+                    />
+                  </label>
+
+                  <label className="block text-xs font-bold">
+                    Bucket Delivery Fee (Rs.)
+                    <input
+                      type="number"
+                      min={0}
+                      value={bucketForm.delivery_fee}
+                      onChange={(e) =>
+                        setBucketForm({ ...bucketForm, delivery_fee: e.target.value })
+                      }
+                      placeholder="0 = Free, blank = Standard"
+                      className="mt-1 w-full rounded-lg border border-[#e8e1ee] px-3 py-2 text-xs outline-none focus:border-vibe"
+                    />
+                  </label>
+
+                  <label className="block text-xs font-bold sm:col-span-2">
+                    Badge Tag
+                    <select
+                      value={bucketForm.badge_tag || ""}
+                      onChange={(e) =>
+                        setBucketForm({ ...bucketForm, badge_tag: e.target.value })
+                      }
+                      className="mt-1 w-full rounded-lg border border-[#e8e1ee] bg-white px-3 py-2 text-xs font-bold uppercase outline-none focus:border-vibe"
+                    >
+                      {[
+                        "BUNDLE DEAL",
+                        "VALUE BUCKET",
+                        "BEST PRICE",
+                        "HOT PICK",
+                        "SAVE MORE",
+                        "MEGA PACK",
+                        "GIFT BUNDLE",
+                      ].map((tg) => (
+                        <option key={tg} value={tg}>
+                          {tg}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <div>
+                  <p className="text-xs font-bold">Card backdrop tone</p>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {COLOR_SWATCHES.map((sw) => (
+                      <button
+                        key={sw.value}
+                        type="button"
+                        onClick={() => setBucketForm({ ...bucketForm, color: sw.value })}
+                        className={`h-7 w-7 rounded-full border-2 transition ${sw.value} ${
+                          bucketForm.color === sw.value
+                            ? "scale-110 border-vibe"
+                            : "border-black/10"
+                        }`}
+                        title={sw.label}
+                      />
+                    ))}
+                  </div>
+                </div>
+
+                {/* Live Pricing Summary */}
+                <div className="rounded-xl border border-[#eee8f3] bg-[#fbf9fd] p-3.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[#68636e]">
+                      Combined Original ({selectedItems.reduce((s, it) => s + it.quantity, 0)} units):{" "}
+                      <b className="text-ink">{money(originalTotal)}</b>
+                    </span>
+                    <span className="font-extrabold text-emerald-700">
+                      {savings > 0
+                        ? `Save ${money(savings)} (-${savingsPct}%)`
+                        : "Set bundle price below total for discount"}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-[#777]">
+                    Delivery:{" "}
+                    <b>
+                      {bucketForm.delivery_fee === "" || bucketForm.delivery_fee === null
+                        ? "Standard Shipping Rate"
+                        : Number(bucketForm.delivery_fee) === 0
+                        ? "FREE Delivery"
+                        : `Flat ${money(Number(bucketForm.delivery_fee))}`}
+                    </b>
+                  </p>
+                </div>
+
+                {/* Selected Products */}
+                <div className="space-y-2 rounded-xl border border-[#eee8f3] p-3.5">
+                  <p className="text-xs font-extrabold">
+                    Selected Products ({selectedItems.length})
+                  </p>
+                  {selectedItems.length === 0 ? (
+                    <p className="text-[11px] text-[#8c8495]">
+                      Select 2 or more products from the picker below.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {selectedItems.map((it) => (
+                        <div
+                          key={it.id}
+                          className="flex items-center justify-between gap-2 rounded-lg bg-[#fbf9fd] px-3 py-2 text-xs"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <b className="block truncate">
+                              {it.emoji} {it.name}
+                            </b>
+                            <span className="text-[10px] text-[#777]">
+                              {money(it.price)} each · Stock: {it.stock}
+                            </span>
+                          </div>
+                          <div className="inline-flex items-center gap-1 rounded-lg border border-[#e8e1ee] bg-white px-1.5 py-0.5">
+                            <button
+                              type="button"
+                              onClick={() => updateBucketItemQty(it.id, -1)}
+                              className="px-1.5 font-extrabold hover:text-vibe"
+                            >
+                              −
+                            </button>
+                            <b className="min-w-5 text-center">{it.quantity}</b>
+                            <button
+                              type="button"
+                              onClick={() => updateBucketItemQty(it.id, 1)}
+                              className="px-1.5 font-extrabold hover:text-vibe"
+                            >
+                              +
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => toggleBucketProduct(it)}
+                            className="text-[#999] hover:text-rose-600"
+                            title="Remove from bucket"
+                          >
+                            <X size={14} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Searchable Multi-Product Picker */}
+                <div className="space-y-2">
+                  <div className="relative">
+                    <Search size={14} className="absolute left-3 top-2.5 text-[#999]" />
+                    <input
+                      value={bucketProdSearch}
+                      onChange={(e) => setBucketProdSearch(e.target.value)}
+                      placeholder="Search products to add to bucket..."
+                      className="w-full rounded-lg border border-[#e8e1ee] py-2 pl-8 pr-3 text-xs outline-none focus:border-vibe"
+                    />
+                  </div>
+                  <div className="max-h-56 space-y-1.5 overflow-y-auto rounded-xl border border-[#eee8f3] p-2">
+                    {availableProducts.slice(0, 40).map((p) => {
+                      const picked = bucketForm.items.some(
+                        (x) => Number(x.product_id) === Number(p.id)
+                      );
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => toggleBucketProduct(p)}
+                          className={`flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-xs transition ${
+                            picked
+                              ? "border-vibe bg-[#f3ebff]"
+                              : "border-transparent hover:bg-[#fbf9fd]"
+                          }`}
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="text-lg">{p.emoji}</span>
+                            <div className="min-w-0">
+                              <b className="block truncate">{p.name}</b>
+                              <span className="text-[10px] text-[#777]">
+                                {p.category} · {money(p.price)} · {p.stock} stock
+                              </span>
+                            </div>
+                          </div>
+                          <span
+                            className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${
+                              picked
+                                ? "bg-vibe text-white"
+                                : "bg-[#f0ebf5] text-[#5c5663]"
+                            }`}
+                          >
+                            {picked ? "ADDED" : "+ ADD"}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-5 text-xs font-bold">
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(bucketForm.featured)}
+                      onChange={(e) =>
+                        setBucketForm({ ...bucketForm, featured: e.target.checked })
+                      }
+                    />
+                    Featured
+                  </label>
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(bucketForm.active)}
+                      onChange={(e) =>
+                        setBucketForm({ ...bucketForm, active: e.target.checked })
+                      }
+                    />
+                    Active on Storefront
+                  </label>
+                </div>
+
+                <button
+                  disabled={savingBucket}
+                  className="w-full rounded-lg bg-vibe py-3 text-xs font-extrabold text-white transition hover:bg-indigo disabled:opacity-50"
+                >
+                  {savingBucket
+                    ? "SAVING..."
+                    : editingBucketId
+                    ? "UPDATE BUCKET"
+                    : "CREATE VALUE BUCKET"}
+                </button>
+              </form>
+
+              {/* Saved Buckets List */}
+              <div className="space-y-4">
+                <div className="rounded-2xl border border-[#eee8f3] bg-white p-6">
+                  <h2 className="font-display text-lg font-bold">
+                    Saved Value Buckets ({buckets.length})
+                  </h2>
+                  {buckets.length === 0 ? (
+                    <p className="mt-4 text-xs text-[#777]">
+                      No value buckets created yet. Bundle 3–7 products on the left to offer a
+                      discounted package with lower or free delivery.
+                    </p>
+                  ) : (
+                    <div className="mt-4 space-y-3">
+                      {buckets.map((b) => (
+                        <div
+                          key={b.id}
+                          className="rounded-2xl border border-[#eee8f3] p-4 transition hover:border-vibe/40"
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="rounded-full bg-lime px-2 py-0.5 text-[9px] font-extrabold text-ink">
+                                  {b.badge_tag || "BUNDLE DEAL"}
+                                </span>
+                                {b.savings_pct > 0 && (
+                                  <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[9px] font-extrabold text-emerald-800">
+                                    -{b.savings_pct}%
+                                  </span>
+                                )}
+                                {b.delivery_fee === 0 ? (
+                                  <span className="rounded-full bg-[#f3ebff] px-2 py-0.5 text-[9px] font-extrabold text-vibe">
+                                    FREE DELIVERY
+                                  </span>
+                                ) : b.delivery_fee != null ? (
+                                  <span className="rounded-full bg-[#f3ebff] px-2 py-0.5 text-[9px] font-extrabold text-vibe">
+                                    DELIVERY {money(b.delivery_fee)}
+                                  </span>
+                                ) : null}
+                              </div>
+                              <h3 className="mt-1.5 font-display text-base font-bold text-ink">
+                                {b.name}
+                              </h3>
+                              {b.description && (
+                                <p className="mt-0.5 text-xs text-[#68636e]">{b.description}</p>
+                              )}
+                            </div>
+
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleToggleBucket(b)}
+                                className={`rounded-full px-2.5 py-1 text-[10px] font-extrabold ${
+                                  b.active
+                                    ? "bg-emerald-100 text-emerald-800"
+                                    : "bg-gray-100 text-gray-600"
+                                }`}
+                              >
+                                {b.active ? "ACTIVE" : "HIDDEN"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openEditBucket(b)}
+                                className="rounded-lg border border-[#e8e1ee] p-1.5 hover:border-vibe hover:text-vibe"
+                                title="Edit bucket"
+                              >
+                                <Pencil size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteBucket(b)}
+                                className="rounded-lg border border-[#e8e1ee] p-1.5 hover:border-rose-300 hover:text-rose-600"
+                                title="Delete bucket"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="mt-3 flex flex-wrap gap-2">
+                            {(b.items || []).map((it) => (
+                              <span
+                                key={it.id || it.product_id}
+                                className="inline-flex items-center gap-1 rounded-lg bg-[#fbf9fd] px-2 py-1 text-[11px] text-[#4b4453]"
+                              >
+                                {it.emoji} {it.name}
+                                {it.quantity > 1 ? ` ×${it.quantity}` : ""}
+                              </span>
+                            ))}
+                          </div>
+
+                          <div className="mt-3 flex items-center justify-between border-t border-[#eee8f3] pt-2.5 text-xs">
+                            <div>
+                              <b className="font-display text-sm text-vibe">
+                                {money(b.bundle_price)}
+                              </b>
+                              {b.original_total > b.bundle_price && (
+                                <span className="ml-2 text-[11px] text-[#aaa] line-through">
+                                  {money(b.original_total)}
+                                </span>
+                              )}
+                            </div>
+                            <span className="font-bold text-emerald-700">
+                              Saves {money(b.savings)} ({b.total_units || 0} units)
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* ================= PROMOS & CUSTOMERS TAB ================= */}
         {tab === "promos" && (
@@ -2178,33 +2900,189 @@ export function AdminDashboard() {
             </div>
 
             <form onSubmit={handleSaveProduct} className="mt-5 space-y-4">
-              {/* Live mini preview */}
-              <div className="flex items-center gap-4 rounded-2xl border border-[#eee8f3] bg-[#fbf9fd] p-3.5">
-                <div
-                  className={`grid h-16 w-16 shrink-0 place-items-center rounded-xl text-3xl ${editingProduct.color}`}
-                >
-                  {editingProduct.image_url ? (
-                    <img
-                      src={editingProduct.image_url}
-                      alt="Preview"
-                      className="h-12 w-12 object-contain"
-                    />
+              {/* Collapsible Live Placement Previews (Meta Ads style) */}
+              {(() => {
+                const pr = computePricingFromDraft(editingProduct);
+                const imgUrl =
+                  editingProduct.images?.[0]?.url || editingProduct.image_url || "";
+                const displayName = editingProduct.name || "Product Title";
+                const displayTag = String(editingProduct.tag || "").trim();
+                const displayColor = editingProduct.color || "bg-[#F1E7FF]";
+                const displayCat = editingProduct.category || "Home Decor";
+                const stockNum = Number(editingProduct.stock || 0);
+                const previewVisual = (cls = "h-12 w-12", emojiCls = "text-3xl") =>
+                  imgUrl ? (
+                    <img src={imgUrl} alt={displayName} className={`${cls} object-contain`} />
                   ) : (
-                    editingProduct.emoji || "✨"
-                  )}
-                </div>
-                <div className="text-xs">
-                  <span className="rounded-full bg-lime px-2 py-0.5 text-[9px] font-extrabold">
-                    {editingProduct.tag || "NEW"}
-                  </span>
-                  <b className="mt-1 block text-sm">
-                    {editingProduct.name || "Product Title"}
-                  </b>
-                  <span className="text-[#68636e]">
-                    {money(editingProduct.price)} · {editingProduct.stock} in stock
-                  </span>
-                </div>
-              </div>
+                    <span className={emojiCls}>{editingProduct.emoji || "✨"}</span>
+                  );
+
+                return (
+                  <div className="overflow-hidden rounded-2xl border border-[#eee8f3] bg-[#fbf9fd]">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewOpen((o) => !o)}
+                      className="flex w-full items-center justify-between gap-3 p-3.5 text-left transition hover:bg-[#f5effc]"
+                    >
+                      <div className="flex min-w-0 items-center gap-3.5">
+                        <div
+                          className={`grid h-14 w-14 shrink-0 place-items-center rounded-xl ${displayColor}`}
+                        >
+                          {previewVisual("h-10 w-10", "text-2xl")}
+                        </div>
+                        <div className="min-w-0 text-xs">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {displayTag && (
+                              <span className="rounded-full bg-lime px-2 py-0.5 text-[9px] font-extrabold text-ink">
+                                {displayTag}
+                              </span>
+                            )}
+                            <span className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-[9px] font-bold text-vibe shadow-2xs">
+                              <Eye size={10} /> Placements
+                            </span>
+                          </div>
+                          <b className="mt-1 block truncate text-sm text-ink">{displayName}</b>
+                          <span className="text-[#68636e]">
+                            {pr.savings > 0 ? (
+                              <>
+                                <b className="text-ink">{money(pr.finalPrice)}</b>{" "}
+                                <span className="text-[#aaa] line-through">{money(pr.basePrice)}</span>{" "}
+                                <span className="font-bold text-emerald-700">(-{pr.pct}%)</span>
+                              </>
+                            ) : (
+                              <b className="text-ink">{money(pr.finalPrice)}</b>
+                            )}{" "}
+                            · {stockNum} in stock
+                          </span>
+                        </div>
+                      </div>
+                      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-white text-[#5c5663] shadow-2xs">
+                        {previewOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                      </span>
+                    </button>
+
+                    {previewOpen && (
+                      <div className="border-t border-[#eee8f3] bg-white p-4">
+                        <div className="mb-4 flex flex-wrap items-center gap-1.5">
+                          {[
+                            ["card", "Store Card"],
+                            ["hero", "Hero Promo"],
+                            ["mini", "Bag / Wishlist"],
+                          ].map(([key, label]) => (
+                            <button
+                              key={key}
+                              type="button"
+                              onClick={() => setPreviewTab(key)}
+                              className={`rounded-full px-3.5 py-1.5 text-[11px] font-extrabold transition ${
+                                previewTab === key
+                                  ? "bg-vibe text-white"
+                                  : "bg-[#f8f4fc] text-[#68636e] hover:text-ink"
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+
+                        {previewTab === "card" && (
+                          <div className="flex justify-center">
+                            <div className="w-56 overflow-hidden rounded-2xl border border-[#eee8f3] bg-white shadow-sm">
+                              <div
+                                className={`relative grid aspect-square place-items-center p-4 ${displayColor}`}
+                              >
+                                {displayTag && (
+                                  <span className="absolute left-2.5 top-2.5 rounded-full bg-lime px-2 py-0.5 text-[9px] font-extrabold text-ink">
+                                    {displayTag}
+                                  </span>
+                                )}
+                                {pr.savings > 0 && (
+                                  <span className="absolute right-2.5 top-2.5 rounded-full bg-white px-2 py-0.5 text-[9px] font-extrabold text-vibe shadow-sm">
+                                    -{pr.pct}%
+                                  </span>
+                                )}
+                                {previewVisual("h-28 w-28", "text-6xl")}
+                              </div>
+                              <div className="relative -mt-4 rounded-t-[20px] bg-white p-3">
+                                <p className="text-[10px] text-amber-600">★ 4.9 · VIBE favourite</p>
+                                <b className="mt-1 line-clamp-1 block text-xs font-bold text-ink">
+                                  {displayName}
+                                </b>
+                                <div className="mt-1 flex items-center gap-1.5 text-xs">
+                                  <b>{money(pr.finalPrice)}</b>
+                                  {pr.savings > 0 && (
+                                    <span className="text-[10px] text-[#aaa] line-through">
+                                      {money(pr.basePrice)}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="mt-2.5 rounded-lg bg-ink py-2 text-center text-[10px] font-extrabold text-white">
+                                  {stockNum <= 0 ? "OUT OF STOCK" : "ADD TO BAG"}
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        {previewTab === "hero" && (
+                          <div className="hero-canvas flex flex-col items-center justify-center rounded-2xl p-6 text-white">
+                            <div className="flex items-center gap-3">
+                              <div className="relative grid h-12 w-12 place-items-center rounded-2xl bg-white/15 p-1 backdrop-blur">
+                                {previewVisual("h-9 w-9", "text-2xl")}
+                                {(pr.savings > 0 || displayTag) && (
+                                  <span className="absolute -left-2.5 -top-2 -rotate-12 rounded-md bg-lime px-1.5 py-0.5 text-[9px] font-extrabold text-ink shadow">
+                                    {pr.savings > 0 ? `-${pr.pct}%` : displayTag}
+                                  </span>
+                                )}
+                              </div>
+                              <div>
+                                <b className="block max-w-[180px] truncate text-sm font-extrabold">
+                                  {displayName}
+                                </b>
+                                <span className="text-[11px] text-purple-100/80">{displayCat}</span>
+                              </div>
+                            </div>
+                            <div className="mt-3 flex items-center gap-3 rounded-full bg-white p-1.5 pl-4 text-ink shadow-lg">
+                              <div className="leading-tight">
+                                <b className="block text-sm font-extrabold">{money(pr.finalPrice)}</b>
+                                {pr.savings > 0 && (
+                                  <span className="block text-[10px] text-[#888] line-through">
+                                    {money(pr.basePrice)}
+                                  </span>
+                                )}
+                              </div>
+                              <span className="rounded-full bg-lime px-5 py-2 text-xs font-extrabold text-ink">
+                                Shop Now
+                              </span>
+                            </div>
+                          </div>
+                        )}
+
+                        {previewTab === "mini" && (
+                          <div className="mx-auto flex max-w-xs items-center gap-3 rounded-2xl border border-[#eee8f3] bg-[#fbf9fd] p-3">
+                            <div
+                              className={`grid h-14 w-14 shrink-0 place-items-center rounded-xl ${displayColor}`}
+                            >
+                              {previewVisual("h-10 w-10", "text-2xl")}
+                            </div>
+                            <div className="min-w-0 flex-1 text-xs">
+                              <b className="block truncate font-bold text-ink">{displayName}</b>
+                              <span className="text-[11px] text-[#777]">{displayCat}</span>
+                              <div className="mt-0.5 flex items-center gap-1.5">
+                                <b className="text-vibe">{money(pr.finalPrice)}</b>
+                                {pr.savings > 0 && (
+                                  <span className="text-[10px] text-[#aaa] line-through">
+                                    {money(pr.basePrice)}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div className="grid gap-3.5 sm:grid-cols-2">
                 <label className="block text-xs font-bold sm:col-span-2">
@@ -2252,38 +3130,107 @@ export function AdminDashboard() {
                   />
                 </label>
 
-                <label className="block text-xs font-bold">
-                  Sale Price (PKR) *
-                  <input
-                    required
-                    type="number"
-                    min={1}
-                    value={editingProduct.price}
-                    onChange={(e) =>
-                      setEditingProduct({
-                        ...editingProduct,
-                        price: Number(e.target.value),
-                      })
-                    }
-                    className="mt-1 w-full rounded-lg border border-[#e8e1ee] px-3 py-2.5 text-xs outline-none focus:border-vibe"
-                  />
-                </label>
+                {(() => {
+                  const pricing = computePricingFromDraft(editingProduct);
+                  const dType = editingProduct.discountType || "";
+                  const toggleDiscountType = (nextType) => {
+                    setEditingProduct((prev) => {
+                      const turningOff = prev.discountType === nextType;
+                      return {
+                        ...prev,
+                        discountType: turningOff ? "" : nextType,
+                        discountValue: turningOff ? "" : prev.discountValue,
+                      };
+                    });
+                  };
+                  return (
+                    <>
+                      <label className="block text-xs font-bold">
+                        Selling Price (PKR) *
+                        <input
+                          required
+                          type="number"
+                          min={1}
+                          value={editingProduct.basePrice ?? editingProduct.price}
+                          onChange={(e) =>
+                            setEditingProduct({
+                              ...editingProduct,
+                              basePrice: Number(e.target.value),
+                            })
+                          }
+                          className="mt-1 w-full rounded-lg border border-[#e8e1ee] px-3 py-2.5 text-xs outline-none focus:border-vibe"
+                        />
+                      </label>
 
-                <label className="block text-xs font-bold">
-                  Compare-at Price (PKR)
-                  <input
-                    type="number"
-                    min={0}
-                    value={editingProduct.was}
-                    onChange={(e) =>
-                      setEditingProduct({
-                        ...editingProduct,
-                        was: Number(e.target.value),
-                      })
-                    }
-                    className="mt-1 w-full rounded-lg border border-[#e8e1ee] px-3 py-2.5 text-xs outline-none focus:border-vibe"
-                  />
-                </label>
+                      <div className="block text-xs font-bold">
+                        <div className="flex items-center justify-between gap-2">
+                          <span>Discount (optional)</span>
+                          <div className="inline-flex items-center rounded-lg border border-[#e8e1ee] bg-[#fbf9fd] p-0.5">
+                            <button
+                              type="button"
+                              onClick={() => toggleDiscountType("percent")}
+                              className={`rounded-md px-2.5 py-0.5 text-[10px] font-extrabold transition ${
+                                dType === "percent"
+                                  ? "bg-vibe text-white shadow-2xs"
+                                  : "text-[#68636e] hover:text-ink"
+                              }`}
+                            >
+                              %
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => toggleDiscountType("fixed")}
+                              className={`rounded-md px-2.5 py-0.5 text-[10px] font-extrabold transition ${
+                                dType === "fixed"
+                                  ? "bg-vibe text-white shadow-2xs"
+                                  : "text-[#68636e] hover:text-ink"
+                              }`}
+                            >
+                              Rs.
+                            </button>
+                          </div>
+                        </div>
+                        <input
+                          type="number"
+                          min={0}
+                          max={dType === "percent" ? 99 : Math.max(0, pricing.basePrice - 1)}
+                          value={dType ? editingProduct.discountValue ?? "" : ""}
+                          disabled={!dType}
+                          onChange={(e) =>
+                            setEditingProduct({
+                              ...editingProduct,
+                              discountValue: e.target.value === "" ? "" : Number(e.target.value),
+                            })
+                          }
+                          placeholder={
+                            dType === "percent"
+                              ? "e.g. 21"
+                              : dType === "fixed"
+                              ? "e.g. 300"
+                              : "Select % or Rs. to apply"
+                          }
+                          className={`mt-1 w-full rounded-lg border border-[#e8e1ee] px-3 py-2.5 text-xs outline-none focus:border-vibe ${
+                            !dType ? "cursor-not-allowed bg-[#f6f3fa] text-[#9b93a5]" : "bg-white"
+                          }`}
+                        />
+                        <p className="mt-1.5 text-[11px] font-semibold">
+                          {pricing.savings > 0 ? (
+                            <span className="text-emerald-700">
+                              Final Price: <b>{money(pricing.finalPrice)}</b>{" "}
+                              <span className="text-[#8c8495]">
+                                (was {money(pricing.basePrice)} · -{pricing.pct}% · Save {money(pricing.savings)})
+                              </span>
+                            </span>
+                          ) : (
+                            <span className="text-[#8c8495]">
+                              No discount applied · Final Price: <b className="text-ink">{money(pricing.finalPrice)}</b>
+                            </span>
+                          )}
+                        </p>
+                      </div>
+                    </>
+                  );
+                })()}
 
                 <label className="block text-xs font-bold">
                   Stock quantity *
@@ -2304,32 +3251,47 @@ export function AdminDashboard() {
 
                 <label className="block text-xs font-bold">
                   Badge Tag
-                  <input
-                    value={editingProduct.tag}
+                  <select
+                    value={editingProduct.tag || ""}
                     onChange={(e) =>
                       setEditingProduct({
                         ...editingProduct,
-                        tag: e.target.value.toUpperCase(),
+                        tag: e.target.value,
                       })
                     }
-                    placeholder="JUST DROPPED"
-                    className="mt-1 w-full rounded-lg border border-[#e8e1ee] px-3 py-2.5 text-xs uppercase outline-none focus:border-vibe"
-                  />
+                    className="mt-1 w-full rounded-lg border border-[#e8e1ee] bg-white px-3 py-2.5 text-xs font-bold uppercase outline-none focus:border-vibe"
+                  >
+                    <option value="">No Badge</option>
+                    {[
+                      ...new Set(
+                        [
+                          "NEW DROP",
+                          "TRENDING",
+                          "BEST PRICE",
+                          "TOP RATED",
+                          "HOT PICK",
+                          "VIBE PICK",
+                          "JUST DROPPED",
+                          "LIMITED",
+                          "SALE",
+                          "SET OF 3",
+                          "SOFT TOUCH",
+                          "UNDER 1500",
+                          ...adminProducts.map((x) =>
+                            String(x.tag || "").trim().toUpperCase()
+                          ),
+                          String(editingProduct.tag || "").trim().toUpperCase(),
+                        ].filter(Boolean)
+                      ),
+                    ].map((tagVal) => (
+                      <option key={tagVal} value={tagVal}>
+                        {tagVal}
+                      </option>
+                    ))}
+                  </select>
                 </label>
 
-                <label className="block text-xs font-bold">
-                  Emoji Icon
-                  <input
-                    value={editingProduct.emoji}
-                    onChange={(e) =>
-                      setEditingProduct({ ...editingProduct, emoji: e.target.value })
-                    }
-                    placeholder="🍵"
-                    className="mt-1 w-full rounded-lg border border-[#e8e1ee] px-3 py-2.5 text-sm outline-none focus:border-vibe"
-                  />
-                </label>
-
-                <label className="block text-xs font-bold">
+                <label className="block text-xs font-bold sm:col-span-2">
                   Product Image URL (optional)
                   <input
                     value={editingProduct.image_url || ""}
@@ -2342,43 +3304,168 @@ export function AdminDashboard() {
                 </label>
               </div>
 
-              {editingProduct.id && (
-                <div className="space-y-3 rounded-2xl border border-[#eee8f3] p-4">
-                  <div className="flex items-center justify-between gap-3">
-                    <p className="text-xs font-bold">Product gallery</p>
-                    <label className="cursor-pointer rounded-lg border border-[#e8e1ee] px-3 py-2 text-[11px] font-bold">
-                      {uploadingImages ? "UPLOADING..." : "UPLOAD IMAGES"}
+              {editingProduct.id && (() => {
+                const uploadedImages = editingProduct.images || [];
+                const externalUrl = String(editingProduct.image_url || "").trim();
+                const allGalleryItems = [
+                  ...uploadedImages.map((img) => ({
+                    key: `img-${img.id}`,
+                    id: img.id,
+                    url: img.url,
+                    isUploaded: true,
+                  })),
+                  ...(externalUrl && !uploadedImages.some((img) => img.url === externalUrl)
+                    ? [
+                        {
+                          key: "external-main",
+                          id: null,
+                          url: externalUrl,
+                          isUploaded: false,
+                        },
+                      ]
+                    : []),
+                ];
+
+                const onDropFiles = (e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setGalleryDragging(false);
+                  if (uploadingImages) return;
+                  const dropped = [...(e.dataTransfer?.files || [])].filter((f) =>
+                    f.type.startsWith("image/")
+                  );
+                  if (dropped.length) {
+                    handleUploadImages(dropped);
+                  } else {
+                    notify("Please drop valid image files (JPG, PNG, WebP, GIF).", "error");
+                  }
+                };
+
+                return (
+                  <div className="space-y-3 rounded-2xl border border-[#eee8f3] bg-white p-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2">
+                        <p className="text-xs font-extrabold text-ink">Product gallery</p>
+                        <span className="rounded-full bg-[#f3ebff] px-2 py-0.5 text-[10px] font-bold text-vibe">
+                          {allGalleryItems.length} photo{allGalleryItems.length === 1 ? "" : "s"}
+                        </span>
+                      </div>
+                      <label className="cursor-pointer rounded-full border border-[#e8e1ee] bg-white px-3.5 py-1.5 text-[10px] font-extrabold text-ink transition hover:border-vibe hover:text-vibe">
+                        {uploadingImages ? "UPLOADING..." : "ADD IMAGES"}
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp,image/gif"
+                          multiple
+                          disabled={uploadingImages}
+                          className="hidden"
+                          onChange={(e) => {
+                            handleUploadImages(e.target.files);
+                            e.target.value = "";
+                          }}
+                        />
+                      </label>
+                    </div>
+
+                    <label
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        if (!galleryDragging) setGalleryDragging(true);
+                      }}
+                      onDragEnter={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setGalleryDragging(true);
+                      }}
+                      onDragLeave={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setGalleryDragging(false);
+                      }}
+                      onDrop={onDropFiles}
+                      className={`flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-4 py-6 text-center transition ${
+                        galleryDragging
+                          ? "scale-[1.01] border-vibe bg-[#f3ebff]/80"
+                          : "border-[#dfd6e8] bg-[#fbf9fd] hover:border-vibe/60 hover:bg-[#f7f2fc]"
+                      } ${uploadingImages ? "pointer-events-none opacity-60" : ""}`}
+                    >
+                      <span
+                        className={`grid h-10 w-10 place-items-center rounded-xl transition ${
+                          galleryDragging
+                            ? "bg-vibe text-white"
+                            : "bg-white text-vibe shadow-sm"
+                        }`}
+                      >
+                        <UploadCloud size={20} />
+                      </span>
+                      <p className="mt-2.5 text-xs font-extrabold text-ink">
+                        {uploadingImages
+                          ? "Uploading your images..."
+                          : galleryDragging
+                          ? "Drop images here to upload"
+                          : "Drag & drop product images here"}
+                      </p>
+                      <p className="mt-1 text-[11px] text-[#777]">
+                        or click to browse · JPG, PNG, WebP, GIF (up to 5 at once)
+                      </p>
                       <input
                         type="file"
                         accept="image/jpeg,image/png,image/webp,image/gif"
                         multiple
                         disabled={uploadingImages}
                         className="hidden"
-                        onChange={(e) => handleUploadImages(e.target.files)}
+                        onChange={(e) => {
+                          handleUploadImages(e.target.files);
+                          e.target.value = "";
+                        }}
                       />
                     </label>
-                  </div>
-                  {editingProduct.images?.length ? (
-                    <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
-                      {editingProduct.images.map((image) => (
-                        <div key={image.id} className="relative rounded-lg border border-[#eee8f3] p-1">
-                          <img src={image.url} alt="" className="h-16 w-full object-contain" />
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteImage(image.id)}
-                            className="absolute right-1 top-1 rounded-full bg-white p-1 text-red-600 shadow"
-                            aria-label="Delete image"
+
+                    {allGalleryItems.length > 0 ? (
+                      <div className="grid grid-cols-2 gap-3 pt-1 sm:grid-cols-4">
+                        {allGalleryItems.map((image, idx) => (
+                          <div
+                            key={image.key}
+                            className={`group relative aspect-square overflow-hidden rounded-2xl border border-[#eee8f3] p-2 transition hover:border-vibe/50 hover:shadow-sm ${
+                              editingProduct.color || "bg-[#fbf9fd]"
+                            }`}
                           >
-                            <X size={12} />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="text-[11px] text-[#777]">No uploaded images yet.</p>
-                  )}
-                </div>
-              )}
+                            <img
+                              src={image.url}
+                              alt={`${editingProduct.name || "Product"} ${idx + 1}`}
+                              className="h-full w-full object-contain transition duration-300 group-hover:scale-105"
+                            />
+                            <span
+                              className={`absolute left-2 top-2 rounded-full px-2 py-0.5 text-[9px] font-extrabold shadow-xs ${
+                                idx === 0
+                                  ? "bg-lime text-ink"
+                                  : "bg-white/90 text-[#5c5663]"
+                              }`}
+                            >
+                              {idx === 0 ? "COVER" : image.isUploaded ? `#${idx + 1}` : "URL"}
+                            </span>
+                            {image.isUploaded && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteImage(image.id)}
+                                className="absolute right-2 top-2 grid h-7 w-7 place-items-center rounded-full bg-white/95 text-rose-600 shadow-sm transition hover:bg-rose-600 hover:text-white"
+                                aria-label="Delete image"
+                                title="Delete image"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-center text-[11px] text-[#8c8495]">
+                        No pictures uploaded yet. Drop images above to build your gallery.
+                      </p>
+                    )}
+                  </div>
+                );
+              })()}
 
               {editingProduct.id && (
                 <div className="space-y-3 rounded-2xl border border-[#eee8f3] p-4">
@@ -2464,21 +3551,18 @@ export function AdminDashboard() {
                 </div>
               </div>
 
-              <label className="block text-xs font-bold">
-                Description
-                <textarea
-                  rows={3}
-                  value={editingProduct.description}
-                  onChange={(e) =>
+              <div className="space-y-1.5">
+                <p className="text-xs font-bold">Description</p>
+                <RichTextEditor
+                  value={editingProduct.description || ""}
+                  onChange={(html) =>
                     setEditingProduct({
                       ...editingProduct,
-                      description: e.target.value,
+                      description: html,
                     })
                   }
-                  placeholder="Describe why shoppers will love this item..."
-                  className="mt-1 w-full rounded-lg border border-[#e8e1ee] px-3 py-2.5 text-xs font-normal outline-none focus:border-vibe"
                 />
-              </label>
+              </div>
 
               <div className="flex flex-wrap gap-5 text-xs font-bold">
                 <label className="flex items-center gap-2">

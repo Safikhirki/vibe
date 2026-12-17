@@ -7,6 +7,7 @@ import express from "express";
 import multer from "multer";
 import { adjustOrderStock, restoreOrderStockOnce } from "./stock.js";
 import { generateCodOtp, generateCodVerificationToken, nextFailedAttemptState } from "./cod-otp.js";
+import { DUMMY_PRODUCTS, DUMMY_SKU_PREFIX } from "./dummy-products.js";
 import {
   pool,
   initDatabase,
@@ -1725,6 +1726,7 @@ app.post(
       cod_verification_token,
       promo_code,
       items,
+      bucket_ids,
     } = req.validated.body;
 
     const onlinePaymentMethods = new Set(["safepay", "jazzcash", "easypaisa"]);
@@ -2033,13 +2035,59 @@ app.post(
           lock: true,
         }
       );
+      // Server-side verification for any applied Bucket / Bundle deals
+      let bucketDiscount = 0;
+      let bucketDeliveryFee = null;
+      const appliedBucketNames = [];
+      if (Array.isArray(bucket_ids) && bucket_ids.length > 0) {
+        const uniqueBucketIds = [...new Set(bucket_ids.map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+        if (uniqueBucketIds.length > 0) {
+          const matchedBuckets = await loadHydratedBuckets(client, { onlyActive: true, ids: uniqueBucketIds });
+          const availQtyByProduct = new Map();
+          for (const entry of qtyByKey.values()) {
+            availQtyByProduct.set(
+              entry.product_id,
+              (availQtyByProduct.get(entry.product_id) || 0) + entry.qty
+            );
+          }
+          for (const bucket of matchedBuckets) {
+            if (!bucket.items.length) continue;
+            const hasAll = bucket.items.every(
+              (bi) => (availQtyByProduct.get(bi.product_id) || 0) >= bi.quantity
+            );
+            if (!hasAll) continue;
+            for (const bi of bucket.items) {
+              availQtyByProduct.set(
+                bi.product_id,
+                (availQtyByProduct.get(bi.product_id) || 0) - bi.quantity
+              );
+            }
+            if (bucket.savings > 0) {
+              bucketDiscount += bucket.savings;
+            }
+            if (bucket.delivery_fee !== null && bucket.delivery_fee !== undefined) {
+              bucketDeliveryFee =
+                bucketDeliveryFee === null
+                  ? Number(bucket.delivery_fee)
+                  : Math.min(bucketDeliveryFee, Number(bucket.delivery_fee));
+            }
+            appliedBucketNames.push(bucket.name);
+          }
+        }
+      }
+
       const shippingQuote = await calculateShippingFee(client, {
         city,
         totalWeightGrams,
         subtotal,
       });
-      const deliveryFee = freeShipping ? 0 : shippingQuote.fee;
-      const totalAmount = Math.max(0, subtotal - discount) + deliveryFee;
+      const totalDiscount = Math.min(subtotal, discount + bucketDiscount);
+      const deliveryFee = freeShipping
+        ? 0
+        : bucketDeliveryFee !== null
+          ? Math.min(shippingQuote.fee, bucketDeliveryFee)
+          : shippingQuote.fee;
+      const totalAmount = Math.max(0, subtotal - totalDiscount) + deliveryFee;
 
       const shippingSnapshot = {
         first_name,
@@ -2050,6 +2098,7 @@ app.post(
         city,
         postal_code,
         notes,
+        ...(appliedBucketNames.length ? { buckets: appliedBucketNames } : {}),
       };
 
       // 2. Insert order row with generated VIBE-XXXX order_number in ONE query
@@ -2076,7 +2125,7 @@ app.post(
         [
           verifiedUser?.id || null,
           subtotal,
-          discount,
+          totalDiscount,
           deliveryFee,
           totalAmount,
           promo ? promo.code : "",
@@ -3107,6 +3156,142 @@ app.get(
       });
     } catch (err) {
       sendRouteError(req, res, "admin_stats", err, "Failed to load dashboard stats.");
+    }
+  }
+);
+
+app.post(
+  "/api/admin/dummy-products/import",
+  requireAdmin,
+  validate({ body: emptyBodySchema }),
+  async (req, res) => {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const categoryCache = new Map();
+      let imported = 0;
+
+      for (const item of DUMMY_PRODUCTS) {
+        let categoryId = categoryCache.get(item.category);
+        if (!categoryId) {
+          categoryId = await resolveCategoryId(client, item.category);
+          categoryCache.set(item.category, categoryId);
+        }
+        const attributes = {
+          emoji: item.emoji || "✨",
+          image_url: item.image_url || "",
+          tag: String(item.tag || "NEW DROP").toUpperCase(),
+          color: item.color || "bg-[#F1E7FF]",
+          featured: Boolean(item.featured),
+          rating: Number(item.rating ?? 4.8),
+        };
+        const result = await client.query(
+          `INSERT INTO products (
+             category_id, sku, name, description, price, compare_at_price, stock, status, attributes
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', $8::jsonb)
+           ON CONFLICT (sku) DO NOTHING
+           RETURNING id`,
+          [
+            categoryId,
+            item.sku,
+            item.name,
+            item.description,
+            item.price,
+            Math.max(item.price, item.was ?? item.price),
+            item.stock,
+            JSON.stringify(attributes),
+          ]
+        );
+        if (result.rowCount > 0) imported += 1;
+      }
+
+      const reactivatedRes = await client.query(
+        `UPDATE products
+         SET status = 'active', updated_at = NOW()
+         WHERE sku LIKE $1 AND status != 'active'
+         RETURNING id`,
+        [`${DUMMY_SKU_PREFIX}%`]
+      );
+      const reactivated = reactivatedRes.rowCount || 0;
+
+      await recordAuditLog(client, {
+        admin: req.user,
+        ip: req.ip,
+        action: "product.dummy_import",
+        entityType: "product",
+        entityId: "dummy-batch",
+        summary: `Imported ${imported} dummy product(s)${reactivated ? ` and reactivated ${reactivated}` : ""} across ${categoryCache.size} categories`,
+        changes: { imported, reactivated, total_template: DUMMY_PRODUCTS.length },
+      });
+
+      await client.query("COMMIT");
+      invalidateCatalogCache();
+
+      res.json({
+        ok: true,
+        imported,
+        reactivated,
+        totalTemplate: DUMMY_PRODUCTS.length,
+        categories: categoryCache.size,
+      });
+    } catch (err) {
+      await client.query("ROLLBACK");
+      sendRouteError(req, res, "admin_dummy_import", err, "Could not import dummy products.");
+    } finally {
+      client.release();
+    }
+  }
+);
+
+app.delete(
+  "/api/admin/dummy-products",
+  requireAdmin,
+  validate({ query: emptyQuerySchema }),
+  async (req, res) => {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const pattern = `${DUMMY_SKU_PREFIX}%`;
+
+      const deletedRes = await client.query(
+        `DELETE FROM products
+         WHERE sku LIKE $1
+           AND id NOT IN (
+             SELECT DISTINCT product_id FROM order_items WHERE product_id IS NOT NULL
+           )
+         RETURNING id`,
+        [pattern]
+      );
+      const removed = deletedRes.rowCount || 0;
+
+      const archivedRes = await client.query(
+        `UPDATE products
+         SET status = 'archived', updated_at = NOW()
+         WHERE sku LIKE $1 AND status != 'archived'
+         RETURNING id`,
+        [pattern]
+      );
+      const archived = archivedRes.rowCount || 0;
+
+      await recordAuditLog(client, {
+        admin: req.user,
+        ip: req.ip,
+        action: "product.dummy_remove",
+        entityType: "product",
+        entityId: "dummy-batch",
+        summary: `Removed ${removed} dummy product(s)${archived ? ` and archived ${archived} linked to orders` : ""}`,
+        changes: { removed, archived },
+      });
+
+      await client.query("COMMIT");
+      invalidateCatalogCache();
+
+      res.json({ ok: true, removed, archived });
+    } catch (err) {
+      await client.query("ROLLBACK");
+      sendRouteError(req, res, "admin_dummy_remove", err, "Could not remove dummy products.");
+    } finally {
+      client.release();
     }
   }
 );
@@ -4599,6 +4784,486 @@ app.patch(
       res.json({ review: rows[0] });
     } catch (err) {
       sendRouteError(req, res, "admin_review_moderate", err, "Could not update review.");
+    }
+  }
+);
+
+// ================= PUBLIC & ADMIN PRODUCT QUESTIONS (Q&A) =================
+app.get(
+  "/api/products/:id/questions",
+  validate({ params: idParamSchema, query: emptyQuerySchema }),
+  async (req, res) => {
+    try {
+      const { id } = req.validated.params;
+      const { rows } = await pool.query(
+        `SELECT id, product_id, asker_name, question, answer, answered_at, created_at
+         FROM product_questions
+         WHERE product_id = $1 AND status = 'published'
+         ORDER BY created_at DESC, id DESC
+         LIMIT 100`,
+        [id]
+      );
+      res.json({
+        questions: rows.map((q) => ({
+          id: q.id,
+          product_id: q.product_id,
+          asker_name: q.asker_name,
+          question: q.question,
+          answer: q.answer || "",
+          answered_at: q.answered_at ? new Date(q.answered_at).toISOString().slice(0, 10) : null,
+          created_at: new Date(q.created_at).toISOString().slice(0, 10),
+        })),
+      });
+    } catch (err) {
+      sendRouteError(req, res, "product_questions_list", err, "Failed to load questions.");
+    }
+  }
+);
+
+app.post(
+  "/api/products/:id/questions",
+  reviewIpLimiter,
+  validate({ params: idParamSchema }),
+  async (req, res) => {
+    try {
+      const { id } = req.validated.params;
+      const product = await getProductById(pool, id);
+      if (!product || product.status !== "active") {
+        return res.status(404).json({ error: "Product not found." });
+      }
+
+      const viewer = await resolveAuthenticatedUser(req);
+      const rawName = viewer?.name || String(req.body?.asker_name || "");
+      const askerName = rawName.trim().slice(0, 80);
+      const question = String(req.body?.question || "").trim().slice(0, 600);
+
+      if (askerName.length < 2) {
+        return res.status(400).json({ error: "Please enter your name (at least 2 characters)." });
+      }
+      if (question.length < 5) {
+        return res.status(400).json({ error: "Question must be at least 5 characters long." });
+      }
+
+      const { rows } = await pool.query(
+        `INSERT INTO product_questions (product_id, user_id, asker_name, question, status)
+         VALUES ($1, $2, $3, $4, 'published')
+         RETURNING id, product_id, asker_name, question, answer, answered_at, created_at`,
+        [id, viewer?.id || null, askerName, question]
+      );
+      const q = rows[0];
+      res.status(201).json({
+        question: {
+          id: q.id,
+          product_id: q.product_id,
+          asker_name: q.asker_name,
+          question: q.question,
+          answer: q.answer || "",
+          answered_at: null,
+          created_at: new Date(q.created_at).toISOString().slice(0, 10),
+        },
+      });
+    } catch (err) {
+      sendRouteError(req, res, "product_question_create", err, "Failed to post question.");
+    }
+  }
+);
+
+app.get(
+  "/api/admin/questions",
+  requireAdmin,
+  validate({ query: emptyQuerySchema }),
+  async (req, res) => {
+    try {
+      const { rows } = await pool.query(
+        `SELECT q.id, q.product_id, p.name AS product_name, q.asker_name,
+                q.question, q.answer, q.answered_at, q.status, q.created_at
+         FROM product_questions q
+         JOIN products p ON p.id = q.product_id
+         ORDER BY (q.answer IS NULL OR TRIM(q.answer) = '') DESC,
+                  q.created_at DESC, q.id DESC
+         LIMIT 500`
+      );
+      res.json({
+        questions: rows.map((q) => ({
+          id: q.id,
+          product_id: q.product_id,
+          product_name: q.product_name,
+          asker_name: q.asker_name,
+          question: q.question,
+          answer: q.answer || "",
+          answered_at: q.answered_at ? new Date(q.answered_at).toISOString().slice(0, 10) : null,
+          status: q.status,
+          created_at: new Date(q.created_at).toISOString().slice(0, 10),
+        })),
+      });
+    } catch (err) {
+      sendRouteError(req, res, "admin_questions_list", err, "Failed to load questions.");
+    }
+  }
+);
+
+app.patch(
+  "/api/admin/questions/:id",
+  requireAdmin,
+  validate({ params: idParamSchema }),
+  async (req, res) => {
+    try {
+      const { id } = req.validated.params;
+      const prevRes = await pool.query("SELECT * FROM product_questions WHERE id = $1", [id]);
+      if (!prevRes.rows.length) {
+        return res.status(404).json({ error: "Question not found." });
+      }
+      const prev = prevRes.rows[0];
+      const nextAnswer =
+        req.body?.answer !== undefined
+          ? String(req.body.answer || "").trim().slice(0, 1200)
+          : prev.answer;
+      const nextStatus =
+        req.body?.status === "hidden" || req.body?.status === "published"
+          ? req.body.status
+          : prev.status;
+      const hasAnswer = Boolean(nextAnswer && nextAnswer.trim().length > 0);
+
+      const { rows } = await pool.query(
+        `UPDATE product_questions
+         SET answer = $2,
+             status = $3,
+             answered_by = CASE WHEN $4::boolean THEN $5 ELSE answered_by END,
+             answered_at = CASE WHEN $4::boolean THEN COALESCE(answered_at, NOW()) ELSE NULL END,
+             updated_at = NOW()
+         WHERE id = $1
+         RETURNING id, product_id, asker_name, question, answer, answered_at, status, created_at`,
+        [id, hasAnswer ? nextAnswer : null, nextStatus, hasAnswer, req.user.id]
+      );
+
+      await recordAuditLog(pool, {
+        admin: req.user,
+        ip: req.ip,
+        action: hasAnswer ? "question.answer" : "question.moderate",
+        entityType: "product",
+        entityId: String(prev.product_id),
+        summary: hasAnswer
+          ? `Replied to customer question #${id}`
+          : `Set question #${id} status to ${nextStatus}`,
+        changes: { status: nextStatus, answered: hasAnswer },
+      });
+
+      res.json({ question: rows[0] });
+    } catch (err) {
+      sendRouteError(req, res, "admin_question_update", err, "Could not update question.");
+    }
+  }
+);
+
+app.delete(
+  "/api/admin/questions/:id",
+  requireAdmin,
+  validate({ params: idParamSchema }),
+  async (req, res) => {
+    try {
+      const { id } = req.validated.params;
+      const del = await pool.query("DELETE FROM product_questions WHERE id = $1 RETURNING id, product_id", [id]);
+      if (!del.rows.length) {
+        return res.status(404).json({ error: "Question not found." });
+      }
+      await recordAuditLog(pool, {
+        admin: req.user,
+        ip: req.ip,
+        action: "question.delete",
+        entityType: "product",
+        entityId: String(del.rows[0].product_id),
+        summary: `Deleted question #${id}`,
+        changes: { id },
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      sendRouteError(req, res, "admin_question_delete", err, "Could not delete question.");
+    }
+  }
+);
+
+// ================= VALUE BUCKETS / BUNDLE PACKAGES =================
+async function loadHydratedBuckets(clientOrPool, { onlyActive = false, ids = null } = {}) {
+  const conditions = [];
+  const params = [];
+  if (onlyActive) {
+    conditions.push("b.active = TRUE");
+  }
+  if (Array.isArray(ids) && ids.length > 0) {
+    params.push(ids);
+    conditions.push(`b.id = ANY($${params.length}::int[])`);
+  }
+  const whereSql = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+  const { rows: bucketRows } = await clientOrPool.query(
+    `SELECT b.*
+     FROM buckets b
+     ${whereSql}
+     ORDER BY b.featured DESC, b.id DESC`,
+    params
+  );
+  if (!bucketRows.length) return [];
+
+  const bucketIds = bucketRows.map((b) => b.id);
+  const { rows: itemRows } = await clientOrPool.query(
+    `SELECT bi.bucket_id, bi.product_id, bi.quantity, bi.sort_order,
+            p.name, p.sku, p.price, p.compare_at_price, p.stock, p.status,
+            p.attributes, c.name AS category_name,
+            (SELECT url FROM product_images pi WHERE pi.product_id = p.id ORDER BY pi.sort_order ASC, pi.id ASC LIMIT 1) AS primary_image_url
+     FROM bucket_items bi
+     JOIN products p ON p.id = bi.product_id
+     LEFT JOIN categories c ON c.id = p.category_id
+     WHERE bi.bucket_id = ANY($1::int[])
+     ORDER BY bi.sort_order ASC, bi.id ASC`,
+    [bucketIds]
+  );
+
+  const itemsByBucket = new Map();
+  for (const row of itemRows) {
+    const attrs = row.attributes || {};
+    const item = {
+      id: Number(row.product_id),
+      product_id: Number(row.product_id),
+      quantity: Number(row.quantity || 1),
+      name: row.name,
+      sku: row.sku,
+      category: row.category_name || "",
+      price: Number(row.price || 0),
+      was: Number(row.compare_at_price || row.price || 0),
+      stock: Number(row.stock || 0),
+      active: row.status === "active" ? 1 : 0,
+      emoji: attrs.emoji || "✨",
+      image_url: row.primary_image_url || attrs.image_url || "",
+      color: attrs.color || "bg-[#F1E7FF]",
+      tag: attrs.tag || "",
+    };
+    if (!itemsByBucket.has(row.bucket_id)) itemsByBucket.set(row.bucket_id, []);
+    itemsByBucket.get(row.bucket_id).push(item);
+  }
+
+  return bucketRows.map((b) => {
+    const items = itemsByBucket.get(b.id) || [];
+    const originalTotal = items.reduce((sum, it) => sum + it.price * it.quantity, 0);
+    const bundlePrice = Number(b.bundle_price || 0);
+    const savings = Math.max(0, originalTotal - bundlePrice);
+    const savingsPct = originalTotal > 0 ? Math.round((savings / originalTotal) * 100) : 0;
+    const deliveryFee =
+      b.delivery_fee === null || b.delivery_fee === undefined ? null : Number(b.delivery_fee);
+    return {
+      id: Number(b.id),
+      name: b.name,
+      description: b.description || "",
+      bundle_price: bundlePrice,
+      original_total: originalTotal,
+      savings,
+      savings_pct: savingsPct,
+      delivery_fee: deliveryFee,
+      badge_tag: b.badge_tag || "BUNDLE DEAL",
+      color: b.color || "#EFE4FF",
+      active: Boolean(b.active),
+      featured: Boolean(b.featured),
+      items,
+      total_units: items.reduce((s, it) => s + it.quantity, 0),
+      created_at: b.created_at,
+      updated_at: b.updated_at,
+    };
+  });
+}
+
+function parseBucketPayload(body = {}) {
+  const name = String(body.name || "").trim().slice(0, 160);
+  const description = String(body.description || "").trim().slice(0, 1000);
+  const bundlePrice = Math.max(0, Math.round(Number(body.bundle_price)));
+  const rawDelivery = body.delivery_fee;
+  const deliveryFee =
+    rawDelivery === null || rawDelivery === undefined || rawDelivery === ""
+      ? null
+      : Math.max(0, Math.round(Number(rawDelivery)));
+  const badgeTag = String(body.badge_tag || "BUNDLE DEAL").trim().toUpperCase().slice(0, 40) || "BUNDLE DEAL";
+  const color = String(body.color || "#EFE4FF").trim().slice(0, 32) || "#EFE4FF";
+  const active = body.active !== undefined ? Boolean(body.active) : true;
+  const featured = body.featured !== undefined ? Boolean(body.featured) : false;
+
+  const rawItems = Array.isArray(body.items) ? body.items : [];
+  const merged = new Map();
+  for (const it of rawItems) {
+    const pid = Number(it.product_id ?? it.id);
+    const qty = Math.max(1, Math.min(20, Math.floor(Number(it.quantity ?? it.qty ?? 1))));
+    if (Number.isInteger(pid) && pid > 0) {
+      merged.set(pid, Math.min(20, (merged.get(pid) || 0) + qty));
+    }
+  }
+  const items = [...merged.entries()].map(([product_id, quantity], idx) => ({
+    product_id,
+    quantity,
+    sort_order: idx,
+  }));
+
+  if (!name) return { error: "Bucket name is required." };
+  if (!Number.isFinite(bundlePrice) || bundlePrice < 0) {
+    return { error: "Please enter a valid bucket bundle price." };
+  }
+  if (deliveryFee !== null && !Number.isFinite(deliveryFee)) {
+    return { error: "Please enter a valid delivery fee (or leave blank for standard)." };
+  }
+  if (items.length < 2) {
+    return { error: "Please select at least 2 products for a bucket." };
+  }
+
+  return {
+    data: { name, description, bundle_price: bundlePrice, delivery_fee: deliveryFee, badge_tag: badgeTag, color, active, featured, items },
+  };
+}
+
+app.get(
+  "/api/buckets",
+  validate({ query: emptyQuerySchema }),
+  async (req, res) => {
+    try {
+      const buckets = await loadHydratedBuckets(pool, { onlyActive: true });
+      res.json({ buckets });
+    } catch (err) {
+      sendRouteError(req, res, "buckets_list", err, "Failed to load bundle buckets.");
+    }
+  }
+);
+
+app.get(
+  "/api/admin/buckets",
+  requireAdmin,
+  validate({ query: emptyQuerySchema }),
+  async (req, res) => {
+    try {
+      const buckets = await loadHydratedBuckets(pool, { onlyActive: false });
+      res.json({ buckets });
+    } catch (err) {
+      sendRouteError(req, res, "admin_buckets_list", err, "Failed to load buckets.");
+    }
+  }
+);
+
+app.post(
+  "/api/admin/buckets",
+  requireAdmin,
+  async (req, res) => {
+    const parsed = parseBucketPayload(req.body);
+    if (parsed.error) return res.status(400).json({ error: parsed.error });
+    const d = parsed.data;
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const { rows } = await client.query(
+        `INSERT INTO buckets (name, description, bundle_price, delivery_fee, badge_tag, color, active, featured)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         RETURNING id`,
+        [d.name, d.description, d.bundle_price, d.delivery_fee, d.badge_tag, d.color, d.active, d.featured]
+      );
+      const bucketId = rows[0].id;
+      for (const it of d.items) {
+        await client.query(
+          `INSERT INTO bucket_items (bucket_id, product_id, quantity, sort_order)
+           VALUES ($1, $2, $3, $4)`,
+          [bucketId, it.product_id, it.quantity, it.sort_order]
+        );
+      }
+      await recordAuditLog(client, {
+        admin: req.user,
+        ip: req.ip,
+        action: "bucket.create",
+        entityType: "bucket",
+        entityId: String(bucketId),
+        summary: `Created bucket "${d.name}" with ${d.items.length} products at Rs. ${d.bundle_price}`,
+        changes: { name: d.name, bundle_price: d.bundle_price, item_count: d.items.length },
+      });
+      await client.query("COMMIT");
+      const [created] = await loadHydratedBuckets(pool, { ids: [bucketId] });
+      res.status(201).json({ bucket: created });
+    } catch (err) {
+      await client.query("ROLLBACK");
+      sendRouteError(req, res, "admin_bucket_create", err, "Could not create bucket.");
+    } finally {
+      client.release();
+    }
+  }
+);
+
+app.put(
+  "/api/admin/buckets/:id",
+  requireAdmin,
+  validate({ params: idParamSchema }),
+  async (req, res) => {
+    const { id } = req.validated.params;
+    const parsed = parseBucketPayload(req.body);
+    if (parsed.error) return res.status(400).json({ error: parsed.error });
+    const d = parsed.data;
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const existing = await client.query("SELECT id FROM buckets WHERE id = $1 FOR UPDATE", [id]);
+      if (!existing.rows.length) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ error: "Bucket not found." });
+      }
+      await client.query(
+        `UPDATE buckets
+         SET name = $1, description = $2, bundle_price = $3, delivery_fee = $4,
+             badge_tag = $5, color = $6, active = $7, featured = $8, updated_at = NOW()
+         WHERE id = $9`,
+        [d.name, d.description, d.bundle_price, d.delivery_fee, d.badge_tag, d.color, d.active, d.featured, id]
+      );
+      await client.query("DELETE FROM bucket_items WHERE bucket_id = $1", [id]);
+      for (const it of d.items) {
+        await client.query(
+          `INSERT INTO bucket_items (bucket_id, product_id, quantity, sort_order)
+           VALUES ($1, $2, $3, $4)`,
+          [id, it.product_id, it.quantity, it.sort_order]
+        );
+      }
+      await recordAuditLog(client, {
+        admin: req.user,
+        ip: req.ip,
+        action: "bucket.update",
+        entityType: "bucket",
+        entityId: String(id),
+        summary: `Updated bucket "${d.name}" (${d.items.length} products, Rs. ${d.bundle_price})`,
+        changes: { name: d.name, bundle_price: d.bundle_price, active: d.active, item_count: d.items.length },
+      });
+      await client.query("COMMIT");
+      const [updated] = await loadHydratedBuckets(pool, { ids: [id] });
+      res.json({ bucket: updated });
+    } catch (err) {
+      await client.query("ROLLBACK");
+      sendRouteError(req, res, "admin_bucket_update", err, "Could not update bucket.");
+    } finally {
+      client.release();
+    }
+  }
+);
+
+app.delete(
+  "/api/admin/buckets/:id",
+  requireAdmin,
+  validate({ params: idParamSchema }),
+  async (req, res) => {
+    const { id } = req.validated.params;
+    try {
+      const del = await pool.query("DELETE FROM buckets WHERE id = $1 RETURNING id, name", [id]);
+      if (!del.rows.length) {
+        return res.status(404).json({ error: "Bucket not found." });
+      }
+      await recordAuditLog(pool, {
+        admin: req.user,
+        ip: req.ip,
+        action: "bucket.delete",
+        entityType: "bucket",
+        entityId: String(id),
+        summary: `Deleted bucket "${del.rows[0].name}"`,
+        changes: { id, name: del.rows[0].name },
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      sendRouteError(req, res, "admin_bucket_delete", err, "Could not delete bucket.");
     }
   }
 );

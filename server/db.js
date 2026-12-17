@@ -898,7 +898,7 @@ export async function seedIfEmpty() {
           "A sculptural glow-up for your desk, bedside or reading corner. Minimal design, warm dimmable lighting, USB-C rechargeable battery and a compact footprint.",
         attributes: {
           emoji: "💡",
-          tag: "BESTSELLER",
+          tag: "BEST PRICE",
           color: "bg-[#F1E7FF]",
           featured: true,
           rating: 4.9,

@@ -391,6 +391,11 @@ export const createOrderBodySchema = z
       .array(orderItemSchema)
       .min(1, "Your shopping bag is empty.")
       .max(50, "Cannot order more than 50 distinct items at once."),
+    bucket_ids: z
+      .array(z.number().int().positive("Invalid bucket ID."))
+      .max(20, "Cannot apply more than 20 buckets at once.")
+      .optional()
+      .default([]),
   })
   .strict();
 
@@ -477,7 +482,7 @@ export const createProductBodySchema = z
     description: z
       .string()
       .trim()
-      .max(2000, "Description cannot exceed 2000 characters.")
+      .max(15000, "Description cannot exceed 15000 characters.")
       .optional()
       .default(""),
     price: z
@@ -551,7 +556,7 @@ export const updateProductBodySchema = z
     description: z
       .string()
       .trim()
-      .max(2000, "Description cannot exceed 2000 characters.")
+      .max(15000, "Description cannot exceed 15000 characters.")
       .optional(),
     price: z
       .number({ message: "Price must be a whole PKR integer." })

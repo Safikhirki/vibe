@@ -21,6 +21,42 @@ import { useStore } from "../context/StoreContext";
 import { apiFetch, money, PAYMENT_LABELS, STATUS_STYLES } from "../api";
 import { PageIntro } from "./Storefront";
 
+const PAKISTAN_PROVINCES = [
+  "Punjab",
+  "Sindh",
+  "Khyber Pakhtunkhwa",
+  "Balochistan",
+  "Islamabad Capital Territory",
+  "Azad Jammu & Kashmir",
+  "Gilgit-Baltistan",
+];
+
+function parseAddressParts(raw) {
+  const str = String(raw || "").trim();
+  if (!str) return { house: "", street: "", province: "Punjab" };
+  const parts = str.split(",").map((s) => s.trim()).filter(Boolean);
+  const last = parts[parts.length - 1] || "";
+  if (PAKISTAN_PROVINCES.includes(last)) {
+    const rest = parts.slice(0, -1);
+    return {
+      house: rest[0] || "",
+      street: rest.slice(1).join(", ") || "",
+      province: last,
+    };
+  }
+  return {
+    house: parts[0] || "",
+    street: parts.slice(1).join(", ") || "",
+    province: "Punjab",
+  };
+}
+
+function joinAddressParts({ house, street, province }) {
+  return [String(house || "").trim(), String(street || "").trim(), String(province || "").trim()]
+    .filter(Boolean)
+    .join(", ");
+}
+
 export function AccountPage() {
   const {
     user,
@@ -50,6 +86,7 @@ export function AccountPage() {
     city: "Karachi",
     address: "",
   });
+  const [authAddr, setAuthAddr] = useState({ house: "", street: "", province: "Sindh" });
   const [forgotEmail, setForgotEmail] = useState("");
   const [forgotSentMsg, setForgotSentMsg] = useState("");
   const [resetPasswordInput, setResetPasswordInput] = useState("");
@@ -78,6 +115,7 @@ export function AccountPage() {
     city: "",
     address: "",
   });
+  const [profileAddr, setProfileAddr] = useState({ house: "", street: "", province: "Punjab" });
 
   const fetchMyOrders = () => {
     setLoadingOrders(true);
@@ -148,6 +186,7 @@ export function AccountPage() {
         city: user.city || "",
         address: user.address || "",
       });
+      setProfileAddr(parseAddressParts(user.address));
       fetchMyOrders();
     }
   }, [user?.id, user?.email_verified]);
@@ -648,16 +687,56 @@ export function AccountPage() {
                           />
                         </label>
                       </div>
-                      <label className="block text-xs font-bold">
-                        Default delivery address
-                        <input
-                          maxLength={300}
-                          value={authForm.address}
-                          onChange={(e) => setAuthForm({ ...authForm, address: e.target.value })}
-                          placeholder="House / Street / Block"
-                          className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] px-3.5 py-2.5 text-sm font-normal outline-none focus:border-vibe"
-                        />
-                      </label>
+                      <div className="space-y-3">
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          <label className="block text-xs font-bold">
+                            House #
+                            <input
+                              maxLength={80}
+                              value={authAddr.house}
+                              onChange={(e) => {
+                                const next = { ...authAddr, house: e.target.value };
+                                setAuthAddr(next);
+                                setAuthForm({ ...authForm, address: joinAddressParts(next) });
+                              }}
+                              placeholder="House #"
+                              className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] px-3.5 py-2.5 text-sm font-normal outline-none focus:border-vibe"
+                            />
+                          </label>
+                          <label className="block text-xs font-bold">
+                            Street
+                            <input
+                              maxLength={140}
+                              value={authAddr.street}
+                              onChange={(e) => {
+                                const next = { ...authAddr, street: e.target.value };
+                                setAuthAddr(next);
+                                setAuthForm({ ...authForm, address: joinAddressParts(next) });
+                              }}
+                              placeholder="Street / Sector / Block"
+                              className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] px-3.5 py-2.5 text-sm font-normal outline-none focus:border-vibe"
+                            />
+                          </label>
+                        </div>
+                        <label className="block text-xs font-bold">
+                          Province
+                          <select
+                            value={authAddr.province}
+                            onChange={(e) => {
+                              const next = { ...authAddr, province: e.target.value };
+                              setAuthAddr(next);
+                              setAuthForm({ ...authForm, address: joinAddressParts(next) });
+                            }}
+                            className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] bg-white px-3.5 py-2.5 text-sm font-normal outline-none focus:border-vibe"
+                          >
+                            {PAKISTAN_PROVINCES.map((prov) => (
+                              <option key={prov} value={prov}>
+                                {prov}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
                     </>
                   )}
 
@@ -758,14 +837,50 @@ export function AccountPage() {
                 />
               </label>
               <label className="block text-xs font-bold">
-                Address
+                House #
                 <input
-                  maxLength={300}
-                  value={profileForm.address}
-                  onChange={(e) => setProfileForm({ ...profileForm, address: e.target.value })}
-                  placeholder="Street & Sector / Block"
+                  maxLength={80}
+                  value={profileAddr.house}
+                  onChange={(e) => {
+                    const next = { ...profileAddr, house: e.target.value };
+                    setProfileAddr(next);
+                    setProfileForm({ ...profileForm, address: joinAddressParts(next) });
+                  }}
+                  placeholder="House #"
                   className="mt-1 w-full rounded-lg border border-[#e8e1ee] px-3 py-2.5 text-sm font-normal outline-none focus:border-vibe"
                 />
+              </label>
+              <label className="block text-xs font-bold">
+                Street
+                <input
+                  maxLength={140}
+                  value={profileAddr.street}
+                  onChange={(e) => {
+                    const next = { ...profileAddr, street: e.target.value };
+                    setProfileAddr(next);
+                    setProfileForm({ ...profileForm, address: joinAddressParts(next) });
+                  }}
+                  placeholder="Street / Sector / Block"
+                  className="mt-1 w-full rounded-lg border border-[#e8e1ee] px-3 py-2.5 text-sm font-normal outline-none focus:border-vibe"
+                />
+              </label>
+              <label className="block text-xs font-bold">
+                Province
+                <select
+                  value={profileAddr.province}
+                  onChange={(e) => {
+                    const next = { ...profileAddr, province: e.target.value };
+                    setProfileAddr(next);
+                    setProfileForm({ ...profileForm, address: joinAddressParts(next) });
+                  }}
+                  className="mt-1 w-full rounded-lg border border-[#e8e1ee] bg-white px-3 py-2.5 text-sm font-normal outline-none focus:border-vibe"
+                >
+                  {PAKISTAN_PROVINCES.map((prov) => (
+                    <option key={prov} value={prov}>
+                      {prov}
+                    </option>
+                  ))}
+                </select>
               </label>
               <button
                 disabled={busy}

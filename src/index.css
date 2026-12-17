@@ -83,6 +83,27 @@
   }
 }
 .gradient-vibe { background: linear-gradient(125deg, #A62CF2 0%, #7A19D2 48%, #4B0082 100%); }
+.hero-canvas {
+  background: radial-gradient(circle at 50% 40%, rgba(166, 44, 242, 0.94) 0%, rgba(108, 22, 182, 0.96) 44%, #2c044c 100%);
+}
 .hero-orb { background: radial-gradient(circle at 30% 25%, #fff9, #fff0 40%), linear-gradient(145deg,#d9a2ff,#6e17b7); box-shadow: inset -25px -30px 55px #31005d55, 0 40px 80px #26004b66; }
 .product-shadow { filter: drop-shadow(0 22px 16px #21003b30); }
+.no-scrollbar::-webkit-scrollbar { display: none; }
+.no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
 ::selection { background: #CCFF00; color: #0A0A0A; }
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(6px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes vibeAvatarPop {
+  0% { opacity: 0; transform: scale(0.6) translateY(6px) rotate(-10deg); }
+  65% { opacity: 1; transform: scale(1.08) translateY(-1px) rotate(3deg); }
+  100% { opacity: 1; transform: scale(1) translateY(0) rotate(0deg); }
+}
+
+@keyframes vibeAvatarFlip {
+  0% { opacity: 0; transform: perspective(200px) rotateY(-90deg) scale(0.8); }
+  100% { opacity: 1; transform: perspective(200px) rotateY(0deg) scale(1); }
+}
