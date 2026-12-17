@@ -18,6 +18,69 @@
   button, input, select, textarea { font: inherit; }
   button { cursor: pointer; }
   a { color: inherit; text-decoration: none; }
+
+  button,
+  [role="button"],
+  a[class*="bg-"],
+  a[class*="border"][class*="rounded-lg"],
+  a[class*="border"][class*="rounded-full"] {
+    transition-property: transform, background-color, border-color, color, box-shadow, filter, opacity;
+    transition-duration: 120ms;
+    transition-timing-function: ease;
+  }
+
+  button:not(:disabled):not([aria-disabled="true"]):hover,
+  [role="button"]:not([aria-disabled="true"]):hover,
+  a[class*="bg-"]:not([aria-disabled="true"]):hover,
+  a[class*="border"][class*="rounded-lg"]:not([aria-disabled="true"]):hover,
+  a[class*="border"][class*="rounded-full"]:not([aria-disabled="true"]):hover {
+    filter: brightness(0.97);
+    box-shadow: 0 2px 6px rgba(10, 10, 10, 0.08);
+  }
+
+  button:not(:disabled):not([aria-disabled="true"]):active,
+  [role="button"]:not([aria-disabled="true"]):active,
+  a[class*="bg-"]:not([aria-disabled="true"]):active,
+  a[class*="border"][class*="rounded-lg"]:not([aria-disabled="true"]):active,
+  a[class*="border"][class*="rounded-full"]:not([aria-disabled="true"]):active {
+    transform: translateY(1px) scale(0.97);
+  }
+
+  button:focus-visible,
+  [role="button"]:focus-visible,
+  a[class*="bg-"]:focus-visible,
+  a[class*="border"][class*="rounded-lg"]:focus-visible,
+  a[class*="border"][class*="rounded-full"]:focus-visible {
+    outline: 2px solid #8A2BE2;
+    outline-offset: 2px;
+  }
+
+  button:disabled,
+  button[aria-disabled="true"],
+  [role="button"][aria-disabled="true"] {
+    cursor: not-allowed;
+    transform: none;
+    filter: none;
+    box-shadow: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  button,
+  [role="button"],
+  a[class*="bg-"],
+  a[class*="border"][class*="rounded-lg"],
+  a[class*="border"][class*="rounded-full"] {
+    transition: none !important;
+  }
+  button:active,
+  [role="button"]:active,
+  a[class*="bg-"]:active,
+  a[class*="border"][class*="rounded-lg"]:active,
+  a[class*="border"][class*="rounded-full"]:active {
+    transform: none !important;
+  }
 }
 .gradient-vibe { background: linear-gradient(125deg, #A62CF2 0%, #7A19D2 48%, #4B0082 100%); }
 .hero-orb { background: radial-gradient(circle at 30% 25%, #fff9, #fff0 40%), linear-gradient(145deg,#d9a2ff,#6e17b7); box-shadow: inset -25px -30px 55px #31005d55, 0 40px 80px #26004b66; }

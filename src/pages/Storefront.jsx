@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
-  ArrowUpRight,
-  ArrowRight,
   Star,
   Heart,
   Truck,
@@ -42,7 +40,7 @@ export function SectionTitle({ eyebrow, title, sub, link }) {
           to="/shop"
           className="rounded-lg border border-[#e8e1ee] px-4 py-3 text-xs font-extrabold transition hover:border-vibe hover:text-vibe"
         >
-          VIEW ALL ↗
+          VIEW ALL
         </Link>
       )}
     </div>
@@ -88,7 +86,7 @@ export function ProductCard({ p }) {
   const lowStock = p.stock > 0 && p.stock <= 5;
 
   return (
-    <article className="group flex flex-col overflow-hidden rounded-2xl border border-[#eee8f3] bg-white transition hover:-translate-y-1 hover:shadow-[0_18px_50px_#25103b12]">
+    <article className="group flex flex-col overflow-hidden rounded-2xl border border-[#eee8f3] bg-white transition hover:shadow-sm">
       <div className={`relative grid h-44 place-items-center sm:h-56 ${p.color}`}>
         <Link to={productPath(p)} className="grid place-items-center">
           <ProductVisual product={p} />
@@ -113,7 +111,7 @@ export function ProductCard({ p }) {
         <button
           onClick={() => toggleWish(p.id)}
           aria-label="Toggle wishlist"
-          className="absolute right-3 top-3 grid h-9 w-9 place-items-center rounded-full bg-white shadow-sm transition hover:scale-105"
+          className="absolute right-3 top-3 grid h-9 w-9 place-items-center rounded-full bg-white shadow-sm transition hover:brightness-95"
         >
           {wishlist.includes(p.id) ? (
             <Heart size={17} fill="#8A2BE2" color="#8A2BE2" />
@@ -186,9 +184,9 @@ export function Home() {
             </p>
             <Link
               to="/shop"
-              className="mt-8 inline-flex items-center gap-3 rounded-lg bg-lime px-6 py-4 text-xs font-extrabold text-ink transition hover:-translate-y-1"
+              className="mt-8 inline-flex items-center gap-3 rounded-lg bg-lime px-6 py-4 text-xs font-extrabold text-ink transition hover:brightness-95"
             >
-              EXPLORE THE DROP <ArrowUpRight size={16} />
+              EXPLORE THE DROP
             </Link>
             <p className="mt-7 text-[11px] text-purple-100">
               Home essentials · Kitchen finds · Everyday upgrades
@@ -229,7 +227,7 @@ export function Home() {
             <Link
               to={`/shop?category=${encodeURIComponent(cat)}`}
               key={t}
-              className={`${c} flex min-h-40 flex-col justify-between rounded-2xl p-4 transition hover:-translate-y-1 sm:min-h-48 sm:p-6`}
+              className={`${c} flex min-h-40 flex-col justify-between rounded-2xl p-4 transition hover:shadow-sm sm:min-h-48 sm:p-6`}
             >
               <div>
                 <b className="font-display text-sm sm:text-base">{t}</b>
@@ -274,7 +272,7 @@ export function Home() {
             to="/shop"
             className="rounded-lg bg-lime px-6 py-4 text-xs font-extrabold text-ink"
           >
-            DISCOVER THE EDIT ↗
+            DISCOVER THE EDIT
           </Link>
         </div>
       </section>
@@ -285,11 +283,11 @@ export function Home() {
           {[
             ["✦", "Curated finds", "Useful, fun products worth making space for."],
             ["♡", "Everyday value", "Thoughtful picks for everyday budgets."],
-            ["↗", "Easy shopping", "A simple, smooth shopping experience."],
+            [<Truck key="truck" size={28} strokeWidth={1.75} />, "Easy shopping", "A simple, smooth shopping experience."],
             ["⌂", "Made for your space", "Little details that make life feel more you."],
           ].map((x) => (
             <div key={x[1]}>
-              <span className="text-3xl text-vibe">{x[0]}</span>
+              <span className="inline-flex text-3xl text-vibe">{x[0]}</span>
               <h3 className="mt-3 font-display font-bold">{x[1]}</h3>
               <p className="mt-2 text-sm leading-6 text-[#777]">{x[2]}</p>
             </div>
@@ -1051,7 +1049,7 @@ export function Cart() {
                 id="proceed-to-checkout-btn"
                 className="mt-6 flex w-full items-center justify-center gap-2 rounded-lg bg-vibe py-4 text-xs font-extrabold text-white transition hover:bg-indigo"
               >
-                PROCEED TO CHECKOUT <ArrowRight size={15} />
+                PROCEED TO CHECKOUT
               </Link>
               <Link
                 to="/shop"
@@ -1319,7 +1317,7 @@ export function Checkout() {
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#eee8f3] bg-[#fbf9fd] px-4 py-3 text-xs">
               <span>Have a VIBE.pk account? Sign in to pre-fill details & save your order history.</span>
               <Link to="/account" className="font-extrabold text-vibe underline">
-                Sign in →
+                Sign in
               </Link>
             </div>
           )}
@@ -1538,7 +1536,7 @@ export function Checkout() {
             id="place-order-btn"
             className="w-full rounded-lg bg-vibe py-4 text-xs font-extrabold text-white transition hover:bg-indigo disabled:cursor-not-allowed disabled:opacity-40"
           >
-            {submitting ? "PLACING YOUR ORDER..." : `COMPLETE ORDER · ${money(total)} ↗`}
+            {submitting ? "PLACING YOUR ORDER..." : `COMPLETE ORDER · ${money(total)}`}
           </button>
         </form>
 

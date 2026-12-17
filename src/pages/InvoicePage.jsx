@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
-import { Printer, ArrowLeft } from "lucide-react";
+import { Printer } from "lucide-react";
 import { apiFetch, money, PAYMENT_LABELS } from "../api";
 
 export function InvoicePage() {
@@ -88,7 +88,7 @@ export function InvoicePage() {
           to="/account"
           className="inline-flex items-center gap-1.5 text-xs font-bold text-[#68636e] hover:text-ink"
         >
-          <ArrowLeft size={14} /> Back to Account
+          Back to Account
         </Link>
         <button
           onClick={() => window.print()}

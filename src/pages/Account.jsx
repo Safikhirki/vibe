@@ -351,7 +351,7 @@ export function AccountPage() {
             }}
             className="mt-5 w-full rounded-lg bg-vibe py-3.5 text-xs font-extrabold text-white transition hover:bg-indigo"
           >
-            I HAVE SAVED THESE CODES →
+            I HAVE SAVED THESE CODES
           </button>
         </div>
       </main>
@@ -389,7 +389,7 @@ export function AccountPage() {
               disabled={busy}
               className="w-full rounded-lg bg-vibe py-3.5 text-xs font-extrabold text-white transition hover:bg-indigo disabled:opacity-50"
             >
-              {busy ? "UPDATING..." : "UPDATE PASSWORD →"}
+              {busy ? "UPDATING..." : "UPDATE PASSWORD"}
             </button>
           </form>
         </main>
@@ -447,14 +447,14 @@ export function AccountPage() {
                   disabled={busy}
                   className="w-full rounded-lg bg-vibe py-3.5 text-xs font-extrabold text-white transition hover:bg-indigo disabled:opacity-50"
                 >
-                  {busy ? "VERIFYING..." : "VERIFY & SIGN IN →"}
+                  {busy ? "VERIFYING..." : "VERIFY & SIGN IN"}
                 </button>
                 <button
                   type="button"
                   onClick={() => setMode("login")}
                   className="w-full text-center text-xs font-bold text-[#777] hover:text-ink"
                 >
-                  ← Back to sign in
+                  Back to sign in
                 </button>
               </form>
             ) : mode === "2fa-setup" && setupQr ? (
@@ -495,7 +495,7 @@ export function AccountPage() {
                   disabled={busy}
                   className="w-full rounded-lg bg-vibe py-3.5 text-xs font-extrabold text-white transition hover:bg-indigo disabled:opacity-50"
                 >
-                  {busy ? "ACTIVATING 2FA..." : "ENABLE 2FA & CONTINUE →"}
+                  {busy ? "ACTIVATING 2FA..." : "ENABLE 2FA & CONTINUE"}
                 </button>
               </form>
             ) : mode === "forgot" ? (
@@ -527,7 +527,7 @@ export function AccountPage() {
                   disabled={busy}
                   className="w-full rounded-lg bg-vibe py-3.5 text-xs font-extrabold text-white transition hover:bg-indigo disabled:opacity-50"
                 >
-                  {busy ? "SENDING..." : "SEND RESET LINK →"}
+                  {busy ? "SENDING..." : "SEND RESET LINK"}
                 </button>
                 <button
                   type="button"
@@ -537,7 +537,7 @@ export function AccountPage() {
                   }}
                   className="w-full text-center text-xs font-bold text-[#777] hover:text-ink"
                 >
-                  ← Back to sign in
+                  Back to sign in
                 </button>
               </form>
             ) : (
@@ -665,7 +665,7 @@ export function AccountPage() {
                     disabled={busy}
                     className="w-full rounded-lg bg-vibe py-3.5 text-xs font-extrabold text-white transition hover:bg-indigo disabled:opacity-50"
                   >
-                    {busy ? "PLEASE WAIT..." : mode === "login" ? "SIGN IN →" : "CREATE ACCOUNT →"}
+                    {busy ? "PLEASE WAIT..." : mode === "login" ? "SIGN IN" : "CREATE ACCOUNT"}
                   </button>
                 </form>
               </>
@@ -711,7 +711,7 @@ export function AccountPage() {
           {user.role === "admin" && (
             <Link
               to="/admin"
-              className="gradient-vibe flex items-center justify-between rounded-2xl p-5 text-white shadow-sm transition hover:-translate-y-0.5"
+              className="gradient-vibe flex items-center justify-between rounded-2xl p-5 text-white shadow-sm transition hover:brightness-105"
             >
               <div>
                 <p className="text-[10px] font-extrabold tracking-widest text-lime">ADMIN ACCESS</p>
@@ -874,7 +874,7 @@ export function AccountPage() {
                         state={{ contact: o.email || user.email }}
                         className="rounded-lg border border-[#e8e1ee] px-3 py-2 text-[11px] font-extrabold transition hover:border-vibe hover:text-vibe"
                       >
-                        TRACK ↗
+                        TRACK
                       </Link>
                     </div>
                   </div>

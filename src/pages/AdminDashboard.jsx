@@ -280,14 +280,14 @@ export function AdminDashboard() {
                 disabled={loggingIn}
                 className="w-full rounded-lg bg-vibe py-3.5 text-xs font-extrabold text-white transition hover:bg-indigo"
               >
-                {loggingIn ? "VERIFYING..." : "VERIFY & OPEN DASHBOARD →"}
+                {loggingIn ? "VERIFYING..." : "VERIFY & OPEN DASHBOARD"}
               </button>
               <button
                 type="button"
                 onClick={() => setGateStep("credentials")}
                 className="w-full text-center text-xs font-bold text-[#777] hover:text-ink"
               >
-                ← Back to sign in
+                Back to sign in
               </button>
             </form>
           ) : gateStep === "2fa-setup" && gateSetupQr ? (
@@ -319,7 +319,7 @@ export function AdminDashboard() {
                 disabled={loggingIn}
                 className="w-full rounded-lg bg-vibe py-3.5 text-xs font-extrabold text-white transition hover:bg-indigo"
               >
-                {loggingIn ? "ACTIVATING..." : "ENABLE 2FA & SIGN IN →"}
+                {loggingIn ? "ACTIVATING..." : "ENABLE 2FA & SIGN IN"}
               </button>
             </form>
           ) : (
@@ -353,7 +353,7 @@ export function AdminDashboard() {
                 id="admin-gate-submit"
                 className="w-full rounded-lg bg-vibe py-3.5 text-xs font-extrabold text-white transition hover:bg-indigo"
               >
-                {loggingIn ? "SIGNING IN..." : "SIGN IN TO ADMIN DASHBOARD →"}
+                {loggingIn ? "SIGNING IN..." : "SIGN IN TO ADMIN DASHBOARD"}
               </button>
             </form>
           )}
@@ -883,7 +883,7 @@ export function AdminDashboard() {
                   onClick={() => setTab("orders")}
                   className="text-xs font-extrabold text-vibe hover:underline"
                 >
-                  Manage all orders →
+                  Manage all orders
                 </button>
               </div>
               <div className="overflow-x-auto">
@@ -945,7 +945,7 @@ export function AdminDashboard() {
                   onClick={() => setTab("audit")}
                   className="text-xs font-extrabold text-vibe hover:underline"
                 >
-                  View all logs & 2FA →
+                  View all logs & 2FA
                 </button>
               </div>
               {auditLogs.length === 0 ? (
@@ -1850,7 +1850,7 @@ export function AdminDashboard() {
                     onClick={handleStart2faSetup}
                     className="mt-5 w-full rounded-lg bg-vibe py-3 text-xs font-extrabold text-white transition hover:bg-indigo disabled:opacity-50"
                   >
-                    {twoFactorBusy ? "GENERATING..." : "SET UP AUTHENTICATOR APP →"}
+                    {twoFactorBusy ? "GENERATING..." : "SET UP AUTHENTICATOR APP"}
                   </button>
                 )
               ) : (

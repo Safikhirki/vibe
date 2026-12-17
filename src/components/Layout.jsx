@@ -21,12 +21,12 @@ export function ProductVisual({ product, sizeClass = "text-[76px] sm:text-[92px]
       <img
         src={product.image_url}
         alt={product.name}
-        className={`product-shadow transition duration-300 group-hover:scale-105 ${imgClass}`}
+        className={`product-shadow transition duration-300 group-hover:scale-[1.02] ${imgClass}`}
       />
     );
   }
   return (
-    <span className={`product-shadow select-none transition duration-300 group-hover:scale-110 ${sizeClass}`}>
+    <span className={`product-shadow select-none transition duration-300 group-hover:scale-[1.03] ${sizeClass}`}>
       {product?.emoji || "✨"}
     </span>
   );
