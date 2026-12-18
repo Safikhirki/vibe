@@ -2592,12 +2592,20 @@ export function Checkout() {
   } = useStore();
   const navigate = useNavigate();
 
+  const formatPakPhoneInput = (raw) => {
+    let local = String(raw || "").replace(/\D/g, "");
+    if (local.startsWith("92")) local = local.slice(2);
+    else if (local.startsWith("0")) local = local.slice(1);
+    local = local.slice(0, 10);
+    return local ? `+92 ${local}` : "+92 ";
+  };
+
   const nameParts = (user?.name || "").trim().split(" ");
   const [form, setForm] = useState({
     first_name: nameParts[0] || "",
     last_name: nameParts.slice(1).join(" ") || "",
     email: user?.email || "",
-    phone: user?.phone || "",
+    phone: formatPakPhoneInput(user?.phone),
     street_address: user?.address || "",
     city: user?.city || "Karachi",
     postal_code: "",
@@ -2607,15 +2615,18 @@ export function Checkout() {
   useEffect(() => {
     if (user) {
       const parts = (user.name || "").trim().split(" ");
-      setForm((prev) => ({
-        ...prev,
-        first_name: prev.first_name || parts[0] || "",
-        last_name: prev.last_name || parts.slice(1).join(" ") || "",
-        email: prev.email || user.email || "",
-        phone: prev.phone || user.phone || "",
-        street_address: prev.street_address || user.address || "",
-        city: prev.city || user.city || "Karachi",
-      }));
+      setForm((prev) => {
+        const prevLocal = String(prev.phone || "").replace(/^\+92\s*/, "").trim();
+        return {
+          ...prev,
+          first_name: prev.first_name || parts[0] || "",
+          last_name: prev.last_name || parts.slice(1).join(" ") || "",
+          email: prev.email || user.email || "",
+          phone: prevLocal ? prev.phone : formatPakPhoneInput(user.phone),
+          street_address: prev.street_address || user.address || "",
+          city: prev.city || user.city || "Karachi",
+        };
+      });
     }
   }, [user]);
 
@@ -2755,7 +2766,7 @@ export function Checkout() {
   const submittingRef = useRef(false);
 
   const sendCodOtp = async () => {
-    if (!form.phone.trim()) {
+    if (!String(form.phone || "").replace(/^\+92\s*/, "").trim()) {
       return notify("Please enter your phone number first.", "error");
     }
     setOtpLoading(true);
@@ -2978,7 +2989,7 @@ export function Checkout() {
                   required
                   type="tel"
                   value={form.phone}
-                  onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                  onChange={(e) => setForm({ ...form, phone: formatPakPhoneInput(e.target.value) })}
                   placeholder="+92 300 1234567"
                   className="mt-2 w-full rounded-lg border border-[#e8e1ee] px-4 py-3 text-sm font-normal outline-none focus:border-vibe"
                 />
@@ -3169,7 +3180,7 @@ export function Checkout() {
                       COD Phone Verification
                     </p>
                     <p className="text-[11px] text-[#68636e]">
-                      Verify {form.phone || "your phone"} to prevent fake COD orders.
+                      Verify {String(form.phone || "").replace(/^\+92\s*/, "").trim() ? form.phone : "your phone"} to prevent fake COD orders.
                     </p>
                   </div>
                   {codToken && codVerifiedPhone === form.phone ? (
