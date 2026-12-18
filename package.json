@@ -12,8 +12,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "start": "NODE_ENV=production node server/index.js",
-    "test": "node --test --test-concurrency=1 server/pricing.test.js server/stock.test.js server/cod-otp.test.js server/payments.test.js server/customer-score.test.js server/integrations.test.js server/whatsapp-intents.test.js server/address-pattern.test.js server/security-fixes.test.js server/seo.test.js server/migrations.test.js server/api.test.js",
-    "test:unit": "node --test server/pricing.test.js server/stock.test.js server/cod-otp.test.js server/payments.test.js server/customer-score.test.js server/integrations.test.js server/whatsapp-intents.test.js server/address-pattern.test.js server/security-fixes.test.js server/seo.test.js",
+    "test": "node --test --test-concurrency=1 server/pricing.test.js server/stock.test.js server/cod-otp.test.js server/payments.test.js server/customer-score.test.js server/integrations.test.js server/whatsapp-intents.test.js server/address-pattern.test.js server/security-fixes.test.js server/seo.test.js server/cards.test.js server/migrations.test.js server/api.test.js",
+    "test:unit": "node --test server/pricing.test.js server/stock.test.js server/cod-otp.test.js server/payments.test.js server/customer-score.test.js server/integrations.test.js server/whatsapp-intents.test.js server/address-pattern.test.js server/security-fixes.test.js server/seo.test.js server/cards.test.js",
     "test:migrations": "node --test server/migrations.test.js",
     "lint": "eslint server src"
   },

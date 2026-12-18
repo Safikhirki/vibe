@@ -18,6 +18,10 @@ import {
   Mail,
   ShieldCheck,
   AlertCircle,
+  CreditCard,
+  Lock,
+  Trash2,
+  Plus,
 } from "lucide-react";
 import { useStore } from "../context/StoreContext";
 import { apiFetch, money, PAYMENT_LABELS, STATUS_STYLES } from "../api";
@@ -118,12 +122,87 @@ export function AccountPage() {
   });
   const [profileAddr, setProfileAddr] = useState({ house: "", street: "", province: "Punjab" });
 
+  const [savedCards, setSavedCards] = useState([]);
+  const [loadingCards, setLoadingCards] = useState(false);
+  const [showAddCard, setShowAddCard] = useState(false);
+  const [cardBusy, setCardBusy] = useState(false);
+  const [cardForm, setCardForm] = useState({
+    cardholder_name: "",
+    card_number: "",
+    exp_month: "",
+    exp_year: "",
+    cvv: "",
+    is_default: true,
+  });
+
   const fetchMyOrders = () => {
     setLoadingOrders(true);
     apiFetch("/api/orders/mine")
       .then((d) => setOrders(d.orders || []))
       .catch(() => setOrders([]))
       .finally(() => setLoadingOrders(false));
+  };
+
+  const fetchMyCards = () => {
+    setLoadingCards(true);
+    apiFetch("/api/account/cards")
+      .then((d) => setSavedCards(d.cards || []))
+      .catch(() => setSavedCards([]))
+      .finally(() => setLoadingCards(false));
+  };
+
+  const handleAddCard = async (e) => {
+    e.preventDefault();
+    setCardBusy(true);
+    try {
+      await apiFetch("/api/account/cards", {
+        method: "POST",
+        body: {
+          cardholder_name: cardForm.cardholder_name,
+          card_number: cardForm.card_number,
+          exp_month: Number(cardForm.exp_month),
+          exp_year: Number(cardForm.exp_year),
+          cvv: cardForm.cvv,
+          is_default: cardForm.is_default,
+        },
+      });
+      notify("Card encrypted and saved to your account.", "success");
+      setCardForm({
+        cardholder_name: user?.name || "",
+        card_number: "",
+        exp_month: "",
+        exp_year: "",
+        cvv: "",
+        is_default: false,
+      });
+      setShowAddCard(false);
+      fetchMyCards();
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setCardBusy(false);
+    }
+  };
+
+  const handleSetDefaultCard = async (cardId) => {
+    try {
+      await apiFetch(`/api/account/cards/${cardId}/default`, { method: "PATCH", body: {} });
+      notify("Default card updated.", "success");
+      fetchMyCards();
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
+
+  const handleDeleteCard = async (card) => {
+    if (!window.confirm(`Remove ${card.brand} ending in ${card.last4}?`)) return;
+    try {
+      await apiFetch(`/api/account/cards/${card.id}`, { method: "DELETE" });
+      notify("Saved card removed.", "success");
+      fetchMyCards();
+    } catch (err) {
+      notify(err.message, "error");
+    }
   };
 
   const handleCancelOrder = async (order) => {
@@ -188,7 +267,9 @@ export function AccountPage() {
         address: user.address || "",
       });
       setProfileAddr(parseAddressParts(user.address));
+      setCardForm((prev) => ({ ...prev, cardholder_name: prev.cardholder_name || user.name || "" }));
       fetchMyOrders();
+      fetchMyCards();
     }
   }, [user?.id, user?.email_verified]);
 
@@ -989,6 +1070,157 @@ export function AccountPage() {
               </button>
             </div>
           </form>
+
+          <div className="rounded-2xl border border-[#eee8f3] bg-white p-6">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="flex items-center gap-2 font-display text-lg font-bold">
+                <CreditCard size={18} className="text-vibe" /> Saved cards
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowAddCard((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#e8e1ee] px-2.5 py-1.5 text-[11px] font-extrabold text-vibe transition hover:border-vibe"
+              >
+                <Plus size={13} /> {showAddCard ? "CLOSE" : "ADD CARD"}
+              </button>
+            </div>
+            <p className="mt-1.5 flex items-center gap-1.5 text-[11px] text-[#68636e]">
+              <Lock size={12} className="shrink-0 text-emerald-600" />
+              AES-256 encrypted. Only visible in your account; store staff only see the last 4 digits.
+            </p>
+
+            {showAddCard && (
+              <form onSubmit={handleAddCard} className="mt-4 space-y-3 rounded-xl border border-[#eee8f3] bg-[#fbf9fd] p-4">
+                <label className="block text-xs font-bold">
+                  Cardholder name *
+                  <input
+                    required
+                    maxLength={80}
+                    value={cardForm.cardholder_name}
+                    onChange={(e) => setCardForm({ ...cardForm, cardholder_name: e.target.value })}
+                    placeholder="Ayesha Khan"
+                    className="mt-1 w-full rounded-lg border border-[#e8e1ee] bg-white px-3 py-2 text-sm font-normal outline-none focus:border-vibe"
+                  />
+                </label>
+                <label className="block text-xs font-bold">
+                  Debit / Credit card number *
+                  <input
+                    required
+                    inputMode="numeric"
+                    maxLength={23}
+                    value={cardForm.card_number}
+                    onChange={(e) => {
+                      const digits = e.target.value.replace(/\D/g, "").slice(0, 19);
+                      const spaced = digits.replace(/(.{4})/g, "$1 ").trim();
+                      setCardForm({ ...cardForm, card_number: spaced });
+                    }}
+                    placeholder="4242 4242 4242 4242"
+                    className="mt-1 w-full rounded-lg border border-[#e8e1ee] bg-white px-3 py-2 font-mono text-sm font-normal outline-none focus:border-vibe"
+                  />
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  <label className="block text-xs font-bold">
+                    MM *
+                    <input
+                      required
+                      inputMode="numeric"
+                      maxLength={2}
+                      value={cardForm.exp_month}
+                      onChange={(e) => setCardForm({ ...cardForm, exp_month: e.target.value.replace(/\D/g, "").slice(0, 2) })}
+                      placeholder="12"
+                      className="mt-1 w-full rounded-lg border border-[#e8e1ee] bg-white px-2.5 py-2 text-center font-mono text-sm font-normal outline-none focus:border-vibe"
+                    />
+                  </label>
+                  <label className="block text-xs font-bold">
+                    YYYY *
+                    <input
+                      required
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={cardForm.exp_year}
+                      onChange={(e) => setCardForm({ ...cardForm, exp_year: e.target.value.replace(/\D/g, "").slice(0, 4) })}
+                      placeholder="2029"
+                      className="mt-1 w-full rounded-lg border border-[#e8e1ee] bg-white px-2.5 py-2 text-center font-mono text-sm font-normal outline-none focus:border-vibe"
+                    />
+                  </label>
+                  <label className="block text-xs font-bold">
+                    CVV
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={cardForm.cvv}
+                      onChange={(e) => setCardForm({ ...cardForm, cvv: e.target.value.replace(/\D/g, "").slice(0, 4) })}
+                      placeholder="•••"
+                      className="mt-1 w-full rounded-lg border border-[#e8e1ee] bg-white px-2.5 py-2 text-center font-mono text-sm font-normal outline-none focus:border-vibe"
+                    />
+                  </label>
+                </div>
+                <p className="text-[10px] text-[#7c7386]">
+                  CVV is checked only and is never stored on our servers.
+                </p>
+                <button
+                  disabled={cardBusy}
+                  className="w-full rounded-lg bg-vibe py-2.5 text-xs font-extrabold text-white transition hover:bg-indigo disabled:opacity-50"
+                >
+                  {cardBusy ? "ENCRYPTING & SAVING..." : "SAVE ENCRYPTED CARD"}
+                </button>
+              </form>
+            )}
+
+            <div className="mt-4 space-y-2.5">
+              {loadingCards ? (
+                <p className="text-xs text-[#777]">Loading saved cards...</p>
+              ) : savedCards.length === 0 ? (
+                <p className="rounded-xl bg-[#fbf9fd] p-3.5 text-xs text-[#777]">
+                  No cards saved yet. Add a debit or credit card to store it securely with AES-256 encryption.
+                </p>
+              ) : (
+                savedCards.map((card) => (
+                  <div
+                    key={card.id}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-[#eee8f3] bg-[#fbf9fd] p-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <b className="text-xs text-ink">{card.brand}</b>
+                        <span className="font-mono text-xs font-bold text-[#4e4756]">
+                          {card.masked_number}
+                        </span>
+                        {card.is_default && (
+                          <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[9px] font-extrabold text-emerald-800">
+                            DEFAULT
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 truncate text-[11px] text-[#68636e]">
+                        {card.cardholder_name} · Exp {String(card.exp_month).padStart(2, "0")}/{card.exp_year}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {!card.is_default && (
+                        <button
+                          type="button"
+                          onClick={() => handleSetDefaultCard(card.id)}
+                          className="rounded-md border border-[#e8e1ee] bg-white px-2 py-1 text-[10px] font-bold text-[#5c5663] hover:border-vibe hover:text-vibe"
+                        >
+                          Set default
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteCard(card)}
+                        aria-label={`Remove card ending in ${card.last4}`}
+                        className="rounded-md p-1.5 text-rose-600 transition hover:bg-rose-50"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
 
           <button
             onClick={logout}

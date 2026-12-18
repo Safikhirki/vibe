@@ -20,7 +20,9 @@ This section supersedes the original implementation-state findings below for the
 
 **Owner-reported checks (not rerun):** `node --check` passed; `npm run lint` passed with 0 errors/warnings; `npm run test:unit` passed 53/53; `npm run build` passed in 1.63s. Docker rebuild and PostgreSQL integration tests were explicitly left for the owner to run.
 
-**Residual UI issue:** `src/pages/Storefront.jsx` still paints five stars when `p.rating` is missing via `Number(p.rating || 5)`, even though Product JSON-LD no longer fabricates an aggregate rating. The adjacent numeric value is `{p.rating}`, so a product without reviews may show five filled stars with a blank rating/count. Remove the fallback or hide the rating block when there are no real reviews before treating the synthetic-rating cleanup as complete.
+**Residual UI issue — resolved:** `src/pages/Storefront.jsx` now renders the PDP rating block only when real reviews and a positive rating exist; otherwise it displays “No reviews yet.” The five-star fallback is gone, and the displayed score uses one decimal place. This was confirmed in the current source and in `VIBE-project.zip` (matching SHA-256 for the file). The commit `b4f6f5e` is at `HEAD` on local `main`.
+
+**Owner-reported final checks (not rerun):** `npm run lint` passed with 0 errors; `npm run test:unit` passed 53/53; `npm run build` passed in 1.68s. The refreshed `VIBE-project.zip` is 683,976 bytes (displayed as 668K) and passed `unzip -t`. These checks supplement, and supersede for this latest UI change, the earlier owner-reported results above.
 
 The original findings, recommendations, and roadmap below document the earlier audit snapshot and should be read as historical context where they conflict with this follow-up. External/live launch evidence and production checks remain outstanding as described in the limitations section.
 

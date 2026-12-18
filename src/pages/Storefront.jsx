@@ -2620,6 +2620,39 @@ export function Checkout() {
   }, [user]);
 
   const [payment, setPayment] = useState("cod");
+  const [enabledMethods, setEnabledMethods] = useState({
+    cod: true,
+    bank: import.meta.env.VITE_ENABLE_BANK_TRANSFER === "true",
+    gateways: {
+      safepay: false,
+      jazzcash: false,
+      easypaisa: false,
+    },
+  });
+
+  useEffect(() => {
+    let active = true;
+    apiFetch("/api/payments/methods")
+      .then((d) => {
+        if (!active || !d) return;
+        const nextGateways = {
+          safepay: Boolean(d.gateways?.safepay),
+          jazzcash: Boolean(d.gateways?.jazzcash),
+          easypaisa: Boolean(d.gateways?.easypaisa),
+        };
+        const nextBank = Boolean(d.bank);
+        setEnabledMethods({ cod: true, bank: nextBank, gateways: nextGateways });
+        setPayment((prev) => {
+          if (prev === "cod") return "cod";
+          if (prev === "bank") return nextBank ? "bank" : "cod";
+          return nextGateways[prev] ? prev : "cod";
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
   const [paymentRef, setPaymentRef] = useState("");
   const [codOtpSent, setCodOtpSent] = useState(false);
   const [codOtp, setCodOtp] = useState("");
@@ -3021,14 +3054,16 @@ export function Checkout() {
             <div className="space-y-3">
               {[
                 ["cod", "Cash on Delivery (COD)", "Pay in cash at your doorstep anywhere in Pakistan (phone OTP required)."],
-                ...(import.meta.env.VITE_ENABLE_ONLINE_PAYMENTS === "true"
-                  ? [
-                      ["safepay", "Safepay (Card / Bank / Wallet)", "Instant online checkout via Safepay — verified automatically by webhook."],
-                      ["jazzcash", "JazzCash Mobile Wallet", "Pay online via JazzCash gateway or enter TID below."],
-                      ["easypaisa", "Easypaisa Mobile Wallet", "Pay online via Easypaisa gateway or enter TID below."],
-                    ]
+                ...(enabledMethods.gateways.safepay
+                  ? [["safepay", "Safepay (Card / Bank / Wallet)", "Instant online checkout via Safepay — verified automatically by webhook."]]
                   : []),
-                ...(import.meta.env.VITE_ENABLE_BANK_TRANSFER === "true"
+                ...(enabledMethods.gateways.jazzcash
+                  ? [["jazzcash", "JazzCash Mobile Wallet", "Pay online via JazzCash gateway or enter TID below."]]
+                  : []),
+                ...(enabledMethods.gateways.easypaisa
+                  ? [["easypaisa", "Easypaisa Mobile Wallet", "Pay online via Easypaisa gateway or enter TID below."]]
+                  : []),
+                ...(enabledMethods.bank
                   ? [["bank", "Bank Transfer (IBFT / Raast)", "Meezan Bank IBAN: PK36MEZN0002340108423000 · Title: vibeit.pk"]]
                   : []),
               ].map(([key, title, desc]) => (

@@ -26,6 +26,34 @@ export function createPaymentsRouter({
 }) {
   const router = express.Router();
 
+  router.get("/api/payments/methods", async (_req, res) => {
+    try {
+      const gatewayKeys = ["safepay", "jazzcash", "easypaisa"];
+      const entries = await Promise.all(
+        gatewayKeys.map(async (gw) => {
+          const cfg = await loadIntegrationConfig(pool, gw);
+          const dbEnabled = Boolean(cfg?.enabled) && isGatewayConfigured(gw, cfg);
+          const devSandbox =
+            process.env.NODE_ENV === "development" &&
+            process.env.ENABLE_ONLINE_PAYMENTS === "true" &&
+            process.env.ENABLE_PAYMENT_SANDBOX === "true";
+          return [gw, dbEnabled || devSandbox];
+        })
+      );
+      res.json({
+        cod: true,
+        bank: process.env.ENABLE_BANK_TRANSFER === "true",
+        gateways: Object.fromEntries(entries),
+      });
+    } catch {
+      res.json({
+        cod: true,
+        bank: process.env.ENABLE_BANK_TRANSFER === "true",
+        gateways: { safepay: false, jazzcash: false, easypaisa: false },
+      });
+    }
+  });
+
   async function processVerifiedGatewayPayment(
     client,
     { gateway, orderNumber, eventId, transactionRef, payload }

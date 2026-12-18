@@ -2843,6 +2843,19 @@ export function AdminDashboard() {
                         <p className="text-[#777]">
                           {c.email} {c.city ? `· ${c.city}` : ""}
                         </p>
+                        {Array.isArray(c.saved_cards) && c.saved_cards.length > 0 && (
+                          <div className="mt-1 flex flex-wrap gap-1.5">
+                            {c.saved_cards.map((card, idx) => (
+                              <span
+                                key={`${c.id}-card-${idx}`}
+                                className="inline-flex items-center rounded-md border border-[#e8e1ee] bg-[#faf8fc] px-2 py-0.5 text-[10px] font-bold text-[#4e4756]"
+                                title="Encrypted card — only last 4 digits visible"
+                              >
+                                {card.brand} {card.masked_number}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
                       <div className="text-right">
                         <b className="block">{money(c.total_spent)}</b>

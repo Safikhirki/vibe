@@ -7,6 +7,8 @@ import * as Sentry from "@sentry/node";
 import express from "express";
 import multer from "multer";
 import { createPaymentsRouter } from "./routes/payments.js";
+import { createCardsRouter } from "./routes/cards.js";
+import { formatCardForAdmin } from "./cards.js";
 import { createSeoRouter, createSpaSeoHandler } from "./routes/seo.js";
 import { mapGoogleProductCategory, resolveAbsoluteImageUrl } from "./seo.js";
 import { adjustOrderStock, restoreOrderStockOnce } from "./stock.js";
@@ -2624,6 +2626,14 @@ app.use(
   })
 );
 
+app.use(
+  createCardsRouter({
+    pool,
+    requireAuth,
+    sendRouteError,
+  })
+);
+
 // ================= CUSTOMER CANCEL, REFUND REQUESTS & INVOICE =================
 async function resolveOrderForCustomer(orderNumber, req, contact = {}) {
   const verifiedUser = await resolveAuthenticatedUser(req);
@@ -4206,6 +4216,21 @@ app.get(
          ORDER BY total_spent DESC, u.id DESC`
       );
       const scoresMap = await loadCustomerScoresMap(pool);
+      const cardsByUser = new Map();
+      try {
+        const { rows: cardRows } = await pool.query(
+          `SELECT user_id, brand, last4
+           FROM user_saved_cards
+           ORDER BY is_default DESC, id DESC`
+        );
+        for (const cr of cardRows) {
+          const list = cardsByUser.get(cr.user_id) || [];
+          list.push(formatCardForAdmin(cr));
+          cardsByUser.set(cr.user_id, list);
+        }
+      } catch {
+        // Table may not exist before migration 018 runs
+      }
       res.json({
         customers: rows.map((r) => {
           const scoreRow =
@@ -4219,6 +4244,7 @@ app.get(
             trust_score: scoreRow ? Number(scoreRow.score) : 70,
             risk_tier: scoreRow ? scoreRow.risk_tier : "neutral",
             cod_blocked: scoreRow ? Boolean(scoreRow.cod_blocked) : false,
+            saved_cards: cardsByUser.get(r.id) || [],
           };
         }),
       });
