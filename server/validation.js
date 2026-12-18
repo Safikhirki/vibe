@@ -446,11 +446,7 @@ export const trackOrderQuerySchema = z
       .max(30, "Phone number is too long.")
       .optional(),
   })
-  .strict()
-  .refine((q) => Boolean(q.email || q.phone), {
-    message:
-      "Please provide the email address or phone number used at checkout.",
-  });
+  .strict();
 
 // ================= ADMIN SCHEMAS =================
 const booleanOrBitSchema = z

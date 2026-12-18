@@ -1415,15 +1415,23 @@ export function TrackOrderPage() {
   const lookup = async (num, contactValue) => {
     const cleanNum = String(num || "").trim().toUpperCase();
     const cleanContact = String(contactValue || "").trim();
-    if (!cleanNum || !cleanContact) return;
+    if (!cleanNum && !cleanContact) {
+      setOrder(null);
+      setError("Please enter an Order Number / Tracking ID or your Checkout Email / Phone.");
+      return;
+    }
     setLoading(true);
     setError("");
     try {
-      const paramName = cleanContact.includes("@") ? "email" : "phone";
-      const qs = new URLSearchParams({ [paramName]: cleanContact }).toString();
-      const data = await apiFetch(
-        `/api/orders/track/${encodeURIComponent(cleanNum)}?${qs}`
-      );
+      const qs = cleanContact
+        ? new URLSearchParams({
+            [cleanContact.includes("@") ? "email" : "phone"]: cleanContact,
+          }).toString()
+        : "";
+      const url = cleanNum
+        ? `/api/orders/track/${encodeURIComponent(cleanNum)}${qs ? `?${qs}` : ""}`
+        : `/api/orders/track?${qs}`;
+      const data = await apiFetch(url);
       setOrder(data.order);
     } catch (err) {
       setOrder(null);
@@ -1437,10 +1445,8 @@ export function TrackOrderPage() {
     const passedContact = location.state?.contact || user?.email || "";
     if (orderNumber) {
       setQuery(orderNumber.toUpperCase());
-      if (passedContact) {
-        setContact(passedContact);
-        lookup(orderNumber, passedContact);
-      }
+      if (passedContact) setContact(passedContact);
+      lookup(orderNumber, passedContact);
     }
   }, [orderNumber, location.state?.contact, user?.email]);
 
@@ -1459,22 +1465,20 @@ export function TrackOrderPage() {
           <div className="relative flex-1">
             <Search size={16} className="absolute left-3.5 top-3.5 text-[#999]" />
             <input
-              required
               maxLength={40}
               value={query}
               onChange={(e) => setQuery(e.target.value.toUpperCase())}
-              placeholder="Order number (e.g. VIBE-1002)"
+              placeholder="Order number or Tracking ID (e.g. VIBE-1002)"
               className="w-full rounded-xl border border-[#e8e1ee] py-3 pl-10 pr-4 text-sm font-bold uppercase outline-none focus:border-vibe"
             />
           </div>
           <div className="relative flex-1">
             <Mail size={16} className="absolute left-3.5 top-3.5 text-[#999]" />
             <input
-              required
               maxLength={254}
               value={contact}
               onChange={(e) => setContact(e.target.value)}
-              placeholder="Checkout email or phone"
+              placeholder="Checkout email or phone (optional)"
               className="w-full rounded-xl border border-[#e8e1ee] py-3 pl-10 pr-4 text-sm outline-none focus:border-vibe"
             />
           </div>

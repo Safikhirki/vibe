@@ -2335,6 +2335,66 @@ app.get(
 );
 
 app.get(
+  "/api/orders/track",
+  trackIpLimiter,
+  validate({ query: trackOrderQuerySchema }),
+  async (req, res) => {
+    try {
+      const { email, phone } = req.validated.query;
+      if (!email && !phone) {
+        return res.status(400).json({
+          error: "Please enter an Order Number / Tracking ID or your Checkout Email / Phone.",
+        });
+      }
+
+      const notFoundMsg = "No order found matching that checkout contact.";
+      let rows = [];
+      if (email) {
+        const result = await pool.query(
+          `${HYDRATED_ORDERS_BASE_SQL}
+           WHERE LOWER(COALESCE(o.shipping_address->>'email', '')) = $1
+           GROUP BY o.id, pay.id
+           ORDER BY o.id DESC
+           LIMIT 1`,
+          [email]
+        );
+        rows = result.rows;
+      } else if (phone) {
+        const inputPhoneNorm = normalizePhone(phone);
+        if (!inputPhoneNorm) {
+          return res.status(400).json({ error: "Please enter a valid phone number." });
+        }
+        const recentRes = await pool.query(
+          `${HYDRATED_ORDERS_BASE_SQL}
+           GROUP BY o.id, pay.id
+           ORDER BY o.id DESC
+           LIMIT 200`
+        );
+        const match = recentRes.rows.find(
+          (r) => normalizePhone(String(r.shipping_address?.phone || "")) === inputPhoneNorm
+        );
+        if (match) rows = [match];
+      }
+
+      if (!rows.length) {
+        return res.status(404).json({ error: notFoundMsg });
+      }
+
+      const row = rows[0];
+      const timelines = await loadOrderTimelines(pool, [row.id]);
+      res.json({
+        order: {
+          ...formatTrackedOrderRow(row),
+          timeline: timelines.get(row.id) || [],
+        },
+      });
+    } catch (err) {
+      sendRouteError(req, res, "orders_track_contact", err, "Could not look up order status.");
+    }
+  }
+);
+
+app.get(
   "/api/orders/track/:orderNumber",
   trackIpLimiter,
   validate({ params: trackOrderParamsSchema, query: trackOrderQuerySchema }),
@@ -2346,36 +2406,40 @@ app.get(
       const { rows } = await pool.query(
         `${HYDRATED_ORDERS_BASE_SQL}
          WHERE UPPER(o.order_number) = $1
+            OR UPPER(COALESCE(o.tracking_number, '')) = $1
          GROUP BY o.id, pay.id
+         ORDER BY o.id DESC
          LIMIT 1`,
         [orderNumber]
       );
 
-      const notFoundMsg =
-        "No order found matching that order number and checkout contact.";
+      const notFoundMsg = email || phone
+        ? "No order found matching that order number / tracking ID and checkout contact."
+        : "No order found matching that order number or tracking ID.";
 
       if (!rows.length) {
         return res.status(404).json({ error: notFoundMsg });
       }
 
       const row = rows[0];
-      const addr = row.shipping_address || {};
-      const storedEmail = String(addr.email || "").trim().toLowerCase();
-      const storedPhoneNorm = normalizePhone(String(addr.phone || ""));
+      if (email || phone) {
+        const addr = row.shipping_address || {};
+        const storedEmail = String(addr.email || "").trim().toLowerCase();
+        const storedPhoneNorm = normalizePhone(String(addr.phone || ""));
 
-      let verified = false;
-      if (email && storedEmail && email === storedEmail) {
-        verified = true;
-      }
-      if (phone && storedPhoneNorm) {
-        const inputPhoneNorm = normalizePhone(phone);
-        if (inputPhoneNorm && inputPhoneNorm === storedPhoneNorm) {
+        let verified = false;
+        if (email && storedEmail && email === storedEmail) {
           verified = true;
         }
-      }
-
-      if (!verified) {
-        return res.status(404).json({ error: notFoundMsg });
+        if (phone && storedPhoneNorm) {
+          const inputPhoneNorm = normalizePhone(phone);
+          if (inputPhoneNorm && inputPhoneNorm === storedPhoneNorm) {
+            verified = true;
+          }
+        }
+        if (!verified) {
+          return res.status(404).json({ error: notFoundMsg });
+        }
       }
 
       const timelines = await loadOrderTimelines(pool, [row.id]);
