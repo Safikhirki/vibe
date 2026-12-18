@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { CustomSelect } from "../components/CustomSelect";
 import {
   LayoutDashboard,
   ShoppingBag,
@@ -1618,23 +1619,18 @@ export function AdminDashboard() {
                           {o.payment_method} · {o.payment_status}
                         </td>
                         <td className="py-3.5">
-                          <select
+                          <CustomSelect
                             value={o.status}
-                            onChange={(e) =>
-                              handleOrderUpdate(o.id, { status: e.target.value })
-                            }
-                            className={`rounded-full border px-2.5 py-1 text-[11px] font-extrabold uppercase outline-none ${
-                              STATUS_STYLES[o.status] || ""
+                            onChange={(val) => handleOrderUpdate(o.id, { status: val })}
+                            wrapperClassName="w-36"
+                            className={`rounded-full border px-2.5 py-1 text-[11px] font-extrabold uppercase ${
+                              STATUS_STYLES[o.status] || "border-[#e8e1ee] bg-white text-ink"
                             }`}
-                          >
-                            {["pending", "confirmed", "processing", "shipped", "delivered", "cancelled"].map(
-                              (st) => (
-                                <option key={st} value={st}>
-                                  {st}
-                                </option>
-                              )
-                            )}
-                          </select>
+                            options={["pending", "confirmed", "processing", "shipped", "delivered", "cancelled"].map((st) => ({
+                              value: st,
+                              label: st.toUpperCase(),
+                            }))}
+                          />
                         </td>
                       </tr>
                     ))}
@@ -1765,37 +1761,32 @@ export function AdminDashboard() {
                             </span>
                           </div>
 
-                          <select
-                            aria-label="Payment status"
+                          <CustomSelect
+                            ariaLabel="Payment status"
                             value={o.payment_status}
-                            onChange={(e) =>
-                              handleOrderUpdate(o.id, { payment_status: e.target.value })
-                            }
-                            className="rounded-lg border border-[#e8e1ee] px-2.5 py-1.5 text-[11px] font-bold uppercase outline-none focus:border-vibe"
-                          >
-                            <option value="pending">Pay: Pending</option>
-                            <option value="paid">Pay: Paid</option>
-                            <option value="refunded">Pay: Refunded</option>
-                          </select>
+                            onChange={(val) => handleOrderUpdate(o.id, { payment_status: val })}
+                            wrapperClassName="w-36"
+                            className="rounded-lg border border-[#e8e1ee] bg-white px-2.5 py-1.5 text-[11px] font-bold uppercase text-ink"
+                            options={[
+                              { value: "pending", label: "Pay: Pending" },
+                              { value: "paid", label: "Pay: Paid" },
+                              { value: "refunded", label: "Pay: Refunded" },
+                            ]}
+                          />
 
-                          <select
-                            aria-label="Fulfillment status"
+                          <CustomSelect
+                            ariaLabel="Fulfillment status"
                             value={o.status}
-                            onChange={(e) =>
-                              handleOrderUpdate(o.id, { status: e.target.value })
-                            }
-                            className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-extrabold uppercase outline-none ${
-                              STATUS_STYLES[o.status] || ""
+                            onChange={(val) => handleOrderUpdate(o.id, { status: val })}
+                            wrapperClassName="w-36"
+                            className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-extrabold uppercase ${
+                              STATUS_STYLES[o.status] || "border-[#e8e1ee] bg-white text-ink"
                             }`}
-                          >
-                            {["pending", "confirmed", "processing", "shipped", "delivered", "cancelled"].map(
-                              (st) => (
-                                <option key={st} value={st}>
-                                  {st}
-                                </option>
-                              )
-                            )}
-                          </select>
+                            options={["pending", "confirmed", "processing", "shipped", "delivered", "cancelled"].map((st) => ({
+                              value: st,
+                              label: st.toUpperCase(),
+                            }))}
+                          />
 
                           {o.latest_confirmation?.status && o.latest_confirmation.status !== "expired" && (
                             <span
@@ -2234,14 +2225,12 @@ export function AdminDashboard() {
 
                   <label className="block text-xs font-bold sm:col-span-2">
                     Badge Tag
-                    <select
+                    <CustomSelect
                       value={bucketForm.badge_tag || ""}
-                      onChange={(e) =>
-                        setBucketForm({ ...bucketForm, badge_tag: e.target.value })
-                      }
-                      className="mt-1 w-full rounded-lg border border-[#e8e1ee] bg-white px-3 py-2 text-xs font-bold uppercase outline-none focus:border-vibe"
-                    >
-                      {[
+                      onChange={(val) => setBucketForm({ ...bucketForm, badge_tag: val })}
+                      wrapperClassName="mt-1 w-full"
+                      className="rounded-lg border border-[#e8e1ee] bg-white px-3 py-2 text-xs font-bold uppercase text-ink"
+                      options={[
                         "BUNDLE DEAL",
                         "VALUE BUCKET",
                         "BEST PRICE",
@@ -2249,12 +2238,8 @@ export function AdminDashboard() {
                         "SAVE MORE",
                         "MEGA PACK",
                         "GIFT BUNDLE",
-                      ].map((tg) => (
-                        <option key={tg} value={tg}>
-                          {tg}
-                        </option>
-                      ))}
-                    </select>
+                      ]}
+                    />
                   </label>
                 </div>
 
@@ -2585,14 +2570,16 @@ export function AdminDashboard() {
                   </label>
                   <label className="block text-xs font-bold">
                     Discount Type
-                    <select
+                    <CustomSelect
                       value={promoForm.type}
-                      onChange={(e) => setPromoForm({ ...promoForm, type: e.target.value })}
-                      className="mt-1 w-full rounded-lg border border-[#e8e1ee] px-3 py-2 text-xs outline-none focus:border-vibe"
-                    >
-                      <option value="percent">Percentage (%)</option>
-                      <option value="fixed">Fixed PKR (Rs.)</option>
-                    </select>
+                      onChange={(val) => setPromoForm({ ...promoForm, type: val })}
+                      wrapperClassName="mt-1 w-full"
+                      className="rounded-lg border border-[#e8e1ee] bg-white px-3 py-2 text-xs font-normal text-ink"
+                      options={[
+                        { value: "percent", label: "Percentage (%)" },
+                        { value: "fixed", label: "Fixed PKR (Rs.)" },
+                      ]}
+                    />
                   </label>
                   <label className="block text-xs font-bold">
                     Value ({promoForm.type === "percent" ? "%" : "Rs."})
@@ -3916,20 +3903,21 @@ export function AdminDashboard() {
 
                           <div className="flex items-center gap-2">
                             <span className="text-[11px] font-bold text-[#68636e]">Mode:</span>
-                            <select
+                            <CustomSelect
                               value={draft.mode}
-                              onChange={(e) =>
+                              onChange={(val) =>
                                 updateIntegrationDraft(activeItem, (cur) => ({
                                   ...cur,
-                                  mode:
-                                    e.target.value === "live" ? "live" : "simulation",
+                                  mode: val === "live" ? "live" : "simulation",
                                 }))
                               }
-                              className="rounded-lg border border-[#e8e1ee] bg-white px-3 py-1.5 text-xs font-bold outline-none focus:border-vibe"
-                            >
-                              <option value="simulation">Simulation (Safe Testing)</option>
-                              <option value="live">Live Production API</option>
-                            </select>
+                              wrapperClassName="w-52"
+                              className="rounded-lg border border-[#e8e1ee] bg-white px-3 py-1.5 text-xs font-bold text-ink"
+                              options={[
+                                { value: "simulation", label: "Simulation (Safe Testing)" },
+                                { value: "live", label: "Live Production API" },
+                              ]}
+                            />
                           </div>
                           </div>
                           {toggleGuard?.providerKey === activeItem.provider_key && (
@@ -4474,19 +4462,13 @@ export function AdminDashboard() {
 
                 <label className="block text-xs font-bold">
                   Category
-                  <select
+                  <CustomSelect
                     value={editingProduct.category}
-                    onChange={(e) =>
-                      setEditingProduct({ ...editingProduct, category: e.target.value })
-                    }
-                    className="mt-1 w-full rounded-lg border border-[#e8e1ee] px-3 py-2.5 text-xs outline-none focus:border-vibe"
-                  >
-                    {CATEGORIES.map((c) => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => setEditingProduct({ ...editingProduct, category: val })}
+                    wrapperClassName="mt-1 w-full"
+                    className="rounded-lg border border-[#e8e1ee] bg-white px-3 py-2.5 text-xs font-normal text-ink"
+                    options={CATEGORIES}
+                  />
                 </label>
 
                 <label className="block text-xs font-bold">
@@ -4625,44 +4607,37 @@ export function AdminDashboard() {
 
                 <label className="block text-xs font-bold">
                   Badge Tag
-                  <select
+                  <CustomSelect
                     value={editingProduct.tag || ""}
-                    onChange={(e) =>
-                      setEditingProduct({
-                        ...editingProduct,
-                        tag: e.target.value,
-                      })
-                    }
-                    className="mt-1 w-full rounded-lg border border-[#e8e1ee] bg-white px-3 py-2.5 text-xs font-bold uppercase outline-none focus:border-vibe"
-                  >
-                    <option value="">No Badge</option>
-                    {[
-                      ...new Set(
-                        [
-                          "NEW DROP",
-                          "TRENDING",
-                          "BEST PRICE",
-                          "TOP RATED",
-                          "HOT PICK",
-                          "VIBE PICK",
-                          "JUST DROPPED",
-                          "LIMITED",
-                          "SALE",
-                          "SET OF 3",
-                          "SOFT TOUCH",
-                          "UNDER 1500",
-                          ...adminProducts.map((x) =>
-                            String(x.tag || "").trim().toUpperCase()
-                          ),
-                          String(editingProduct.tag || "").trim().toUpperCase(),
-                        ].filter(Boolean)
-                      ),
-                    ].map((tagVal) => (
-                      <option key={tagVal} value={tagVal}>
-                        {tagVal}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => setEditingProduct({ ...editingProduct, tag: val })}
+                    wrapperClassName="mt-1 w-full"
+                    className="rounded-lg border border-[#e8e1ee] bg-white px-3 py-2.5 text-xs font-bold uppercase text-ink"
+                    options={[
+                      { value: "", label: "No Badge" },
+                      ...[
+                        ...new Set(
+                          [
+                            "NEW DROP",
+                            "TRENDING",
+                            "BEST PRICE",
+                            "TOP RATED",
+                            "HOT PICK",
+                            "VIBE PICK",
+                            "JUST DROPPED",
+                            "LIMITED",
+                            "SALE",
+                            "SET OF 3",
+                            "SOFT TOUCH",
+                            "UNDER 1500",
+                            ...adminProducts.map((x) =>
+                              String(x.tag || "").trim().toUpperCase()
+                            ),
+                            String(editingProduct.tag || "").trim().toUpperCase(),
+                          ].filter(Boolean)
+                        ),
+                      ].map((tagVal) => ({ value: tagVal, label: tagVal })),
+                    ]}
+                  />
                 </label>
 
                 <label className="block text-xs font-bold sm:col-span-2">

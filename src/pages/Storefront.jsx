@@ -1,5 +1,6 @@
 import { ADDRESS_PATTERN_HINT, validateAddressPattern, validatePakistanPostalCode } from "../constants/addressPattern";
 import { PAKISTAN_CITIES } from "../constants/pakistanCities";
+import { CustomSelect } from "../components/CustomSelect";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams , useLocation } from "react-router-dom";
 import {
@@ -1997,16 +1998,18 @@ export function ProductDetail() {
                     </button>
                   ))}
                 </div>
-                <select
+                <CustomSelect
                   value={reviewSort}
-                  onChange={(e) => setReviewSort(e.target.value)}
-                  className="rounded-lg border border-[#e8e1ee] bg-white px-3 py-1.5 text-xs outline-none focus:border-vibe"
-                >
-                  <option value="newest">Newest</option>
-                  <option value="helpful">Most Helpful</option>
-                  <option value="highest">Highest Rated</option>
-                  <option value="lowest">Lowest Rated</option>
-                </select>
+                  onChange={setReviewSort}
+                  wrapperClassName="w-40"
+                  className="rounded-lg border border-[#e8e1ee] bg-white px-3 py-1.5 text-xs font-medium text-ink"
+                  options={[
+                    { value: "newest", label: "Newest" },
+                    { value: "helpful", label: "Most Helpful" },
+                    { value: "highest", label: "Highest Rated" },
+                    { value: "lowest", label: "Lowest Rated" },
+                  ]}
+                />
               </div>
 
               <div className="space-y-4">
@@ -2096,17 +2099,19 @@ export function ProductDetail() {
 
             <label className="mt-3 block text-xs font-bold">
               Rating
-              <select
-                value={reviewForm.rating}
-                onChange={(e) => setReviewForm({ ...reviewForm, rating: Number(e.target.value) })}
-                className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] bg-white px-3 py-2.5 text-xs font-normal outline-none focus:border-vibe"
-              >
-                <option value={5}>★★★★★ (5/5 — Love it!)</option>
-                <option value={4}>★★★★☆ (4/5 — Great find)</option>
-                <option value={3}>★★★☆☆ (3/5 — Good)</option>
-                <option value={2}>★★☆☆☆ (2/5 — Fair)</option>
-                <option value={1}>★☆☆☆☆ (1/5 — Needs work)</option>
-              </select>
+              <CustomSelect
+                value={String(reviewForm.rating)}
+                onChange={(val) => setReviewForm({ ...reviewForm, rating: Number(val) })}
+                wrapperClassName="mt-1.5 w-full"
+                className="rounded-lg border border-[#e8e1ee] bg-white px-3 py-2.5 text-xs font-normal text-ink"
+                options={[
+                  { value: "5", label: "★★★★★ (5/5 — Love it!)" },
+                  { value: "4", label: "★★★★☆ (4/5 — Great find)" },
+                  { value: "3", label: "★★★☆☆ (3/5 — Good)" },
+                  { value: "2", label: "★★☆☆☆ (2/5 — Fair)" },
+                  { value: "1", label: "★☆☆☆☆ (1/5 — Needs work)" },
+                ]}
+              />
             </label>
 
             <label className="mt-3 block text-xs font-bold">
@@ -3031,25 +3036,20 @@ export function Checkout() {
 
               <label className="block text-xs font-bold">
                 City <span className="text-vibe">*</span>
-                <select
-                  required
+                <CustomSelect
                   value={form.city}
-                  onChange={(e) => setForm({ ...form, city: e.target.value })}
-                  className="mt-2 w-full rounded-lg border border-[#e8e1ee] bg-white px-4 py-3 text-sm font-normal outline-none focus:border-vibe"
-                >
-                  {(() => {
-                    const cities = PAKISTAN_CITIES;
-                    const list =
-                      form.city && !cities.includes(form.city)
-                        ? [form.city, ...cities]
-                        : cities;
-                    return list.map((city) => (
-                      <option key={city} value={city}>
-                        {city}
-                      </option>
-                    ));
-                  })()}
-                </select>
+                  onChange={(val) => setForm({ ...form, city: val })}
+                  searchable
+                  searchPlaceholder="Search city..."
+                  placeholder="Select city"
+                  wrapperClassName="mt-2 w-full"
+                  className="rounded-lg border border-[#e8e1ee] bg-white px-4 py-3 text-sm font-normal text-ink"
+                  options={
+                    form.city && !PAKISTAN_CITIES.includes(form.city)
+                      ? [form.city, ...PAKISTAN_CITIES]
+                      : PAKISTAN_CITIES
+                  }
+                />
               </label>
 
               <label className="block text-xs font-bold">

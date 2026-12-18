@@ -1,5 +1,6 @@
 import { ADDRESS_PATTERN_HINT, validateAddressPattern } from "../constants/addressPattern";
 import { PAKISTAN_CITIES } from "../constants/pakistanCities";
+import { CustomSelect } from "../components/CustomSelect";
 import { useEffect, useState } from "react";
 import {
   Link,
@@ -848,37 +849,31 @@ export function AccountPage() {
 
                         <label className="block text-xs font-bold">
                           City
-                          <select
+                          <CustomSelect
                             value={authForm.city || ""}
-                            onChange={(e) => setAuthForm({ ...authForm, city: e.target.value })}
-                            className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] bg-white px-3.5 py-2.5 text-sm font-normal outline-none focus:border-vibe"
-                          >
-                            <option value="">Select city</option>
-                            {PAKISTAN_CITIES.map((city) => (
-                              <option key={city} value={city}>
-                                {city}
-                              </option>
-                            ))}
-                          </select>
+                            onChange={(val) => setAuthForm({ ...authForm, city: val })}
+                            searchable
+                            searchPlaceholder="Search city..."
+                            placeholder="Select city"
+                            wrapperClassName="mt-1.5 w-full"
+                            className="rounded-lg border border-[#e8e1ee] bg-white px-3.5 py-2.5 text-sm font-normal text-ink"
+                            options={[{ value: "", label: "Select city" }, ...PAKISTAN_CITIES.map((c) => ({ value: c, label: c }))]}
+                          />
                         </label>
 
                         <label className="block text-xs font-bold">
                           Province
-                          <select
+                          <CustomSelect
                             value={authAddr.province}
-                            onChange={(e) => {
-                              const next = { ...authAddr, province: e.target.value };
+                            onChange={(val) => {
+                              const next = { ...authAddr, province: val };
                               setAuthAddr(next);
                               setAuthForm({ ...authForm, address: joinAddressParts(next) });
                             }}
-                            className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] bg-white px-3.5 py-2.5 text-sm font-normal outline-none focus:border-vibe"
-                          >
-                            {PAKISTAN_PROVINCES.map((prov) => (
-                              <option key={prov} value={prov}>
-                                {prov}
-                              </option>
-                            ))}
-                          </select>
+                            wrapperClassName="mt-1.5 w-full"
+                            className="rounded-lg border border-[#e8e1ee] bg-white px-3.5 py-2.5 text-sm font-normal text-ink"
+                            options={PAKISTAN_PROVINCES}
+                          />
                         </label>
                       </div>
                     </>
@@ -997,21 +992,22 @@ export function AccountPage() {
               </label>
               <label className="block text-xs font-bold">
                 City
-                <select
+                <CustomSelect
                   value={profileForm.city || ""}
-                  onChange={(e) => setProfileForm({ ...profileForm, city: e.target.value })}
-                  className="mt-1 w-full rounded-lg border border-[#e8e1ee] bg-white px-3 py-2.5 text-sm font-normal outline-none focus:border-vibe"
-                >
-                  <option value="">Select city</option>
-                  {(profileForm.city && !PAKISTAN_CITIES.includes(profileForm.city)
-                    ? [profileForm.city, ...PAKISTAN_CITIES]
-                    : PAKISTAN_CITIES
-                  ).map((city) => (
-                    <option key={city} value={city}>
-                      {city}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => setProfileForm({ ...profileForm, city: val })}
+                  searchable
+                  searchPlaceholder="Search city..."
+                  placeholder="Select city"
+                  wrapperClassName="mt-1 w-full"
+                  className="rounded-lg border border-[#e8e1ee] bg-white px-3 py-2.5 text-sm font-normal text-ink"
+                  options={[
+                    { value: "", label: "Select city" },
+                    ...(profileForm.city && !PAKISTAN_CITIES.includes(profileForm.city)
+                      ? [profileForm.city, ...PAKISTAN_CITIES]
+                      : PAKISTAN_CITIES
+                    ).map((c) => ({ value: c, label: c })),
+                  ]}
+                />
               </label>
               <label className="block text-xs font-bold">
                 House #
@@ -1043,21 +1039,17 @@ export function AccountPage() {
               </label>
               <label className="block text-xs font-bold">
                 Province
-                <select
+                <CustomSelect
                   value={profileAddr.province}
-                  onChange={(e) => {
-                    const next = { ...profileAddr, province: e.target.value };
+                  onChange={(val) => {
+                    const next = { ...profileAddr, province: val };
                     setProfileAddr(next);
                     setProfileForm({ ...profileForm, address: joinAddressParts(next) });
                   }}
-                  className="mt-1 w-full rounded-lg border border-[#e8e1ee] bg-white px-3 py-2.5 text-sm font-normal outline-none focus:border-vibe"
-                >
-                  {PAKISTAN_PROVINCES.map((prov) => (
-                    <option key={prov} value={prov}>
-                      {prov}
-                    </option>
-                  ))}
-                </select>
+                  wrapperClassName="mt-1 w-full"
+                  className="rounded-lg border border-[#e8e1ee] bg-white px-3 py-2.5 text-sm font-normal text-ink"
+                  options={PAKISTAN_PROVINCES}
+                />
               </label>
               <button
                 disabled={busy}
