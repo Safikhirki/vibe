@@ -1,4 +1,5 @@
 import "./env.js";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +9,16 @@ import multer from "multer";
 import { adjustOrderStock, restoreOrderStockOnce } from "./stock.js";
 import { generateCodOtp, generateCodVerificationToken, nextFailedAttemptState } from "./cod-otp.js";
 import { DUMMY_PRODUCTS, DUMMY_SKU_PREFIX } from "./dummy-products.js";
+import {
+  INTEGRATION_CATALOG,
+  INTEGRATION_MAP,
+  encryptSecretsObject,
+  decryptSecretsObject,
+  formatIntegrationForAdmin,
+  loadIntegrationConfig,
+  testIntegrationReadiness,
+  sendWhatsAppOrderConfirmation,
+} from "./integrations.js";
 import {
   pool,
   initDatabase,
@@ -5367,6 +5378,282 @@ const csvEscape = (value) => {
   const s = String(value ?? "");
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
+
+// ================= CENTRALIZED API / INTEGRATIONS HUB & ORDER CONFIRMATIONS =================
+app.get("/api/admin/integrations", requireAdmin, async (req, res) => {
+  try {
+    const { rows } = await pool.query("SELECT * FROM api_configurations");
+    const byKey = new Map(rows.map((r) => [r.provider_key, r]));
+    const integrations = INTEGRATION_CATALOG.map((spec) =>
+      formatIntegrationForAdmin(spec, byKey.get(spec.provider_key) || null)
+    );
+    res.json({ integrations });
+  } catch (err) {
+    sendRouteError(req, res, "admin_integrations_list", err, "Could not load API integrations.");
+  }
+});
+
+app.put("/api/admin/integrations/:providerKey", requireAdmin, async (req, res) => {
+  try {
+    const providerKey = String(req.params.providerKey || "").trim().toLowerCase();
+    const spec = INTEGRATION_MAP.get(providerKey);
+    if (!spec) {
+      return res.status(404).json({ error: "Unknown integration provider." });
+    }
+
+    const existingRes = await pool.query(
+      "SELECT * FROM api_configurations WHERE provider_key = $1",
+      [providerKey]
+    );
+    const existing = existingRes.rows[0] || null;
+    const prevConfig =
+      existing?.config_json && typeof existing.config_json === "object"
+        ? existing.config_json
+        : {};
+    const prevSecrets = decryptSecretsObject(existing?.secrets_encrypted || "");
+
+    const bodyConfig = req.body?.config && typeof req.body.config === "object" ? req.body.config : {};
+    const bodySecrets = req.body?.secrets && typeof req.body.secrets === "object" ? req.body.secrets : {};
+
+    const nextConfig = { ...prevConfig };
+    const nextSecrets = { ...prevSecrets };
+    for (const field of spec.fields) {
+      if (field.secret) {
+        if (Object.prototype.hasOwnProperty.call(bodySecrets, field.key)) {
+          const val = String(bodySecrets[field.key] || "").trim();
+          if (val && val !== "••••••••") {
+            nextSecrets[field.key] = val;
+          } else if (req.body?.clear_secrets === true) {
+            delete nextSecrets[field.key];
+          }
+        }
+      } else if (Object.prototype.hasOwnProperty.call(bodyConfig, field.key)) {
+        nextConfig[field.key] = String(bodyConfig[field.key] || "").trim().slice(0, 500);
+      }
+    }
+
+    const enabled =
+      req.body?.enabled === undefined ? Boolean(existing?.enabled) : Boolean(req.body.enabled);
+    const mode = req.body?.mode === "live" ? "live" : "simulation";
+    const encrypted = encryptSecretsObject(nextSecrets);
+
+    const { rows } = await pool.query(
+      `INSERT INTO api_configurations (
+         provider_key, category, display_name, enabled, mode, config_json, secrets_encrypted, updated_by, updated_at
+       ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, NOW())
+       ON CONFLICT (provider_key) DO UPDATE SET
+         enabled = EXCLUDED.enabled,
+         mode = EXCLUDED.mode,
+         config_json = EXCLUDED.config_json,
+         secrets_encrypted = EXCLUDED.secrets_encrypted,
+         updated_by = EXCLUDED.updated_by,
+         updated_at = NOW()
+       RETURNING *`,
+      [
+        providerKey,
+        spec.category,
+        spec.display_name,
+        enabled,
+        mode,
+        JSON.stringify(nextConfig),
+        encrypted,
+        req.user.id,
+      ]
+    );
+
+    await recordAuditLog(pool, {
+      admin: req.user,
+      ip: req.ip,
+      action: "integration.update",
+      entityType: "integration",
+      entityId: providerKey,
+      summary: `Updated ${spec.display_name} (${mode}, enabled: ${enabled})`,
+      changes: { enabled, mode, category: spec.category },
+    });
+
+    res.json({ integration: formatIntegrationForAdmin(spec, rows[0]) });
+  } catch (err) {
+    sendRouteError(req, res, "admin_integration_update", err, "Could not save API configuration.");
+  }
+});
+
+app.post("/api/admin/integrations/:providerKey/test", requireAdmin, async (req, res) => {
+  try {
+    const providerKey = String(req.params.providerKey || "").trim().toLowerCase();
+    const loaded = await loadIntegrationConfig(pool, providerKey);
+    if (!loaded) {
+      return res.status(404).json({ error: "Unknown integration provider." });
+    }
+    const result = testIntegrationReadiness(loaded);
+    res.json(result);
+  } catch (err) {
+    sendRouteError(req, res, "admin_integration_test", err, "Could not test integration.");
+  }
+});
+
+app.post(
+  "/api/admin/orders/:id/send-confirmation",
+  requireAdmin,
+  validate({ params: idParamSchema }),
+  async (req, res) => {
+    try {
+      const { id } = req.validated.params;
+      const ordRes = await pool.query("SELECT * FROM orders WHERE id = $1", [id]);
+      if (!ordRes.rows.length) {
+        return res.status(404).json({ error: "Order not found." });
+      }
+      const order = ordRes.rows[0];
+      const token = crypto.randomBytes(24).toString("base64url");
+      const baseUrl = getBaseUrl();
+      const confirmUrl = `${baseUrl}/confirm-order/${token}`;
+      const delivery = await sendWhatsAppOrderConfirmation(pool, {
+        order,
+        confirmUrl,
+        address: order.shipping_address,
+      });
+
+      const ins = await pool.query(
+        `INSERT INTO order_confirmations (
+           order_id, channel, action_token, status, message_preview, delivery_mode
+         ) VALUES ($1, 'whatsapp', $2, 'pending', $3, $4)
+         RETURNING id, order_id, channel, action_token, status, delivery_mode, message_preview, created_at`,
+        [order.id, token, delivery.messagePreview, delivery.mode]
+      );
+
+      await recordAuditLog(pool, {
+        admin: req.user,
+        ip: req.ip,
+        action: "order.send_confirmation",
+        entityType: "order",
+        entityId: String(order.id),
+        summary: `Sent ${delivery.mode} WhatsApp confirmation for ${order.order_number}`,
+        changes: { mode: delivery.mode, order_number: order.order_number },
+      });
+
+      res.status(201).json({
+        confirmation: ins.rows[0],
+        confirm_url: confirmUrl,
+        mode: delivery.mode,
+      });
+    } catch (err) {
+      sendRouteError(req, res, "order_send_confirmation", err, "Could not send order confirmation.");
+    }
+  }
+);
+
+app.get("/api/confirmations/:token", async (req, res) => {
+  try {
+    const token = String(req.params.token || "").trim();
+    if (token.length < 12 || token.length > 120) {
+      return res.status(400).json({ error: "Invalid confirmation token." });
+    }
+    const { rows } = await pool.query(
+      `SELECT c.id, c.status, c.customer_note, c.responded_at, c.created_at,
+              o.id AS order_id, o.order_number, o.total, o.status AS order_status,
+              o.shipping_address, o.city
+       FROM order_confirmations c
+       JOIN orders o ON o.id = c.order_id
+       WHERE c.action_token = $1`,
+      [token]
+    );
+    if (!rows.length) {
+      return res.status(404).json({ error: "Confirmation link not found or expired." });
+    }
+    res.json({ confirmation: rows[0] });
+  } catch (err) {
+    sendRouteError(req, res, "confirmation_get", err, "Could not load confirmation.");
+  }
+});
+
+app.post("/api/confirmations/:token/respond", async (req, res) => {
+  const client = await pool.connect();
+  try {
+    const token = String(req.params.token || "").trim();
+    const decision = String(req.body?.decision || "").trim().toLowerCase();
+    const note = String(req.body?.note || "").trim().slice(0, 500);
+    if (!["confirm", "cancel"].includes(decision)) {
+      return res.status(400).json({ error: "Decision must be confirm or cancel." });
+    }
+
+    await client.query("BEGIN");
+    const cRes = await client.query(
+      `SELECT c.*, o.id AS ord_id, o.order_number, o.status AS ord_status, o.customer_name
+       FROM order_confirmations c
+       JOIN orders o ON o.id = c.order_id
+       WHERE c.action_token = $1
+       FOR UPDATE OF c, o`,
+      [token]
+    );
+    if (!cRes.rows.length) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ error: "Confirmation link not found." });
+    }
+    const conf = cRes.rows[0];
+    if (conf.status !== "pending") {
+      await client.query("COMMIT");
+      return res.json({
+        status: conf.status,
+        order_status: conf.ord_status,
+        already_responded: true,
+      });
+    }
+
+    const nextConfStatus = decision === "cancel" ? "cancelled" : "confirmed";
+    await client.query(
+      `UPDATE order_confirmations
+       SET status = $2, customer_note = $3, responded_at = NOW()
+       WHERE id = $1`,
+      [conf.id, nextConfStatus, note]
+    );
+
+    let nextOrderStatus = conf.ord_status;
+    if (decision === "cancel" && !["delivered", "cancelled"].includes(conf.ord_status)) {
+      nextOrderStatus = "cancelled";
+      await client.query(
+        "UPDATE orders SET status = 'cancelled', updated_at = NOW() WHERE id = $1",
+        [conf.ord_id]
+      );
+      await recordOrderStatusEvent(client, {
+        orderId: conf.ord_id,
+        fromStatus: conf.ord_status,
+        toStatus: "cancelled",
+        note: note
+          ? `Customer cancelled dispatch via confirmation link: ${note}`
+          : "Customer cancelled dispatch via confirmation link.",
+        actorId: null,
+        actorName: conf.customer_name || "Customer",
+      });
+
+      // Notify every admin user immediately inside the notification bell!
+      const adminsRes = await client.query("SELECT id FROM users WHERE role = 'admin'");
+      for (const adm of adminsRes.rows) {
+        await client.query(
+          `INSERT INTO notifications (
+             user_id, type, title, body, link_url, entity_type, entity_id
+           ) VALUES ($1, 'push', $2, $3, '/admin', 'order', $4)`,
+          [
+            adm.id,
+            `Order Cancelled: ${conf.order_number}`,
+            `Customer cancelled dispatch for ${conf.order_number}${note ? ` — ${note}` : ""}.`,
+            String(conf.ord_id),
+          ]
+        );
+      }
+      invalidateNotifCache();
+    }
+
+    await client.query("COMMIT");
+    res.json({
+      status: nextConfStatus,
+      order_status: nextOrderStatus,
+    });
+  } catch (err) {
+    await client.query("ROLLBACK");
+    sendRouteError(req, res, "confirmation_respond", err, "Could not process confirmation.");
+  } finally {
+    client.release();
+  }
+});
 
 // ================= CENTRALIZED NOTIFICATIONS (Q&A REPLIES + ADMIN PUSH) =================
 const NOTIF_CACHE_TTL_MS = 15_000;

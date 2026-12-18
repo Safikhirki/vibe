@@ -1,3 +1,4 @@
+import { ADDRESS_PATTERN_HINT, validateAddressPattern } from "../constants/addressPattern";
 import { PAKISTAN_CITIES } from "../constants/pakistanCities";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams , useLocation } from "react-router-dom";
@@ -2752,13 +2753,28 @@ export function Checkout() {
 
               <label className="block text-xs font-bold sm:col-span-2">
                 Street address <span className="text-vibe">*</span>
+                <span className="mt-0.5 block text-[10px] font-medium text-[#7c7386]">
+                  {ADDRESS_PATTERN_HINT}
+                </span>
                 <input
                   required
                   value={form.street_address}
                   onChange={(e) => setForm({ ...form, street_address: e.target.value })}
-                  placeholder="House #, Street, Sector / Block"
-                  className="mt-2 w-full rounded-lg border border-[#e8e1ee] px-4 py-3 text-sm font-normal outline-none focus:border-vibe"
+                  placeholder="House 14-B, Street 5 Block J2, Johar Town, near Expo Centre"
+                  className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] px-4 py-3 text-sm font-normal outline-none focus:border-vibe"
                 />
+                {form.street_address.trim().length > 0 && (() => {
+                  const check = validateAddressPattern(form.street_address);
+                  return check.valid ? (
+                    <span className="mt-1 block text-[10px] font-bold text-emerald-600">
+                      Address format looks complete for courier dispatch.
+                    </span>
+                  ) : (
+                    <span className="mt-1 block text-[10px] font-bold text-amber-600">
+                      Add: {check.missing.join(", ")}
+                    </span>
+                  );
+                })()}
               </label>
 
               <label className="block text-xs font-bold">

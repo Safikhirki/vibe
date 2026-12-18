@@ -17,6 +17,7 @@ import { AccountPage, TrackOrderPage } from "./pages/Account";
 import { AdminDashboard } from "./pages/AdminDashboard";
 import { InvoicePage } from "./pages/InvoicePage";
 import { GatewaySandboxPage } from "./pages/GatewaySandboxPage";
+import { OrderConfirmPage } from "./pages/OrderConfirmPage";
 import { PolicyPage } from "./pages/Policies";
 import { Analytics } from "./components/Analytics";
 import "./index.css";
@@ -53,6 +54,7 @@ function App() {
           <Route path="/checkout" element={<Checkout />} />
           <Route path="/checkout/gateway" element={<GatewaySandboxPage />} />
           <Route path="/invoice/:orderNumber" element={<InvoicePage />} />
+          <Route path="/confirm-order/:token" element={<OrderConfirmPage />} />
           <Route path="/account" element={<AccountPage />} />
           <Route path="/track" element={<TrackOrderPage />} />
           <Route path="/track/:orderNumber" element={<TrackOrderPage />} />

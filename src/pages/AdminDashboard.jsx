@@ -27,6 +27,10 @@ import {
   Boxes,
   Bell,
   MessageSquare,
+  Plug,
+  Send,
+  Copy,
+  CheckCircle2,
 } from "lucide-react";
 import { useStore } from "../context/StoreContext";
 import {
@@ -216,11 +220,19 @@ export function AdminDashboard() {
   const [twoFactorBusy, setTwoFactorBusy] = useState(false);
   const [backupCodesModal, setBackupCodesModal] = useState(null);
 
+  // Centralized API / Integrations Hub & WhatsApp Confirmation state
+  const [integrations, setIntegrations] = useState([]);
+  const [integrationDrafts, setIntegrationDrafts] = useState({});
+  const [integrationBusy, setIntegrationBusy] = useState({});
+  const [integrationTestResults, setIntegrationTestResults] = useState({});
+  const [confirmBusyId, setConfirmBusyId] = useState(null);
+  const [confirmModal, setConfirmModal] = useState(null);
+
   const loadAll = useCallback(async () => {
     if (user?.role !== "admin") return;
     setLoading(true);
     try {
-      const [s, o, p, c, pr, sub, al, rv, orq, sr, bk, qs, nt] = await Promise.all([
+      const [s, o, p, c, pr, sub, al, rv, orq, sr, bk, qs, nt, integ] = await Promise.all([
         apiFetch("/api/admin/stats"),
         apiFetch("/api/admin/orders"),
         apiFetch("/api/admin/products"),
@@ -234,6 +246,7 @@ export function AdminDashboard() {
         apiFetch("/api/admin/buckets"),
         apiFetch("/api/admin/questions"),
         apiFetch("/api/admin/notifications"),
+        apiFetch("/api/admin/integrations").catch(() => ({ integrations: [] })),
       ]);
       setStats(s);
       setOrders(o.orders || []);
@@ -248,6 +261,7 @@ export function AdminDashboard() {
       setBuckets(bk.buckets || []);
       setQuestions(qs.questions || []);
       setPushList(nt?.notifications || []);
+      setIntegrations(integ?.integrations || []);
     } catch (err) {
       notify(err.message, "error");
     } finally {
@@ -570,6 +584,122 @@ export function AdminDashboard() {
     }
   };
 
+
+  const getIntegrationDraft = (item) => {
+    const existing = integrationDrafts[item.provider_key];
+    if (existing) return existing;
+    return {
+      enabled: Boolean(item.enabled),
+      mode: item.mode === "live" ? "live" : "simulation",
+      config: { ...(item.config || {}) },
+      secrets: {},
+    };
+  };
+
+  const updateIntegrationDraft = (item, updater) => {
+    setIntegrationDrafts((prev) => {
+      const current = prev[item.provider_key] || {
+        enabled: Boolean(item.enabled),
+        mode: item.mode === "live" ? "live" : "simulation",
+        config: { ...(item.config || {}) },
+        secrets: {},
+      };
+      return {
+        ...prev,
+        [item.provider_key]: updater(current),
+      };
+    });
+  };
+
+  const handleSaveIntegration = async (item) => {
+    const draft = getIntegrationDraft(item);
+    setIntegrationBusy((prev) => ({ ...prev, [item.provider_key]: "save" }));
+    try {
+      const data = await apiFetch(`/api/admin/integrations/${item.provider_key}`, {
+        method: "PUT",
+        body: {
+          enabled: draft.enabled,
+          mode: draft.mode,
+          config: draft.config,
+          secrets: draft.secrets,
+        },
+      });
+      setIntegrations((prev) =>
+        prev.map((row) =>
+          row.provider_key === item.provider_key ? data.integration : row
+        )
+      );
+      setIntegrationDrafts((prev) => ({
+        ...prev,
+        [item.provider_key]: {
+          enabled: Boolean(data.integration.enabled),
+          mode: data.integration.mode === "live" ? "live" : "simulation",
+          config: { ...(data.integration.config || {}) },
+          secrets: {},
+        },
+      }));
+      notify(`${item.display_name} configuration saved.`);
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setIntegrationBusy((prev) => ({ ...prev, [item.provider_key]: null }));
+    }
+  };
+
+  const handleTestIntegration = async (item) => {
+    setIntegrationBusy((prev) => ({ ...prev, [item.provider_key]: "test" }));
+    try {
+      const result = await apiFetch(`/api/admin/integrations/${item.provider_key}/test`, {
+        method: "POST",
+      });
+      setIntegrationTestResults((prev) => ({
+        ...prev,
+        [item.provider_key]: result,
+      }));
+      if (result.ok) {
+        notify(result.message || `${item.display_name} is ready.`);
+      } else {
+        notify(result.message || `${item.display_name} needs configuration.`, "error");
+      }
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setIntegrationBusy((prev) => ({ ...prev, [item.provider_key]: null }));
+    }
+  };
+
+  const handleSendOrderConfirmation = async (order) => {
+    setConfirmBusyId(order.id);
+    try {
+      const data = await apiFetch(`/api/admin/orders/${order.id}/send-confirmation`, {
+        method: "POST",
+      });
+      setConfirmModal({
+        orderNumber: order.order_number,
+        customerName: order.customer_name,
+        phone: order.phone,
+        mode: data.mode || "simulation",
+        confirmUrl: data.confirm_url,
+        messagePreview: data.confirmation?.message_preview || "",
+      });
+      notify(
+        `WhatsApp confirmation prepared (${(data.mode || "simulation").toUpperCase()}) for ${order.order_number}.`
+      );
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setConfirmBusyId(null);
+    }
+  };
+
+  const handleCopyText = async (value, label = "Link") => {
+    try {
+      await navigator.clipboard.writeText(value);
+      notify(`${label} copied to clipboard.`);
+    } catch {
+      notify("Could not copy automatically. Please copy manually.", "error");
+    }
+  };
 
   const handleSendPush = async (e) => {
     e.preventDefault();
@@ -1179,6 +1309,7 @@ export function AdminDashboard() {
             ["push", `Push Alerts${pushList.length ? ` (${pushList.length})` : ""}`, Bell],
             ["promos", `Promos & Customers`, Users],
             ["shipping", `Requests & Shipping`, Truck],
+            ["integrations", "API Hub", Plug],
             ["audit", `Audit & Security (${auditLogs.length})`, ShieldCheck],
           ].map(([key, label, Icon]) => (
             <button
@@ -1545,6 +1676,19 @@ export function AdminDashboard() {
                               )
                             )}
                           </select>
+
+                          {o.status !== "cancelled" && o.status !== "delivered" && (
+                            <button
+                              type="button"
+                              disabled={confirmBusyId === o.id}
+                              onClick={() => handleSendOrderConfirmation(o)}
+                              title="Send WhatsApp Confirm / Cancel Dispatch link"
+                              className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-bold text-emerald-700 transition hover:bg-emerald-100 disabled:opacity-50"
+                            >
+                              <Send size={12} />
+                              {confirmBusyId === o.id ? "Sending..." : "WhatsApp Confirm"}
+                            </button>
+                          )}
 
                           <button
                             onClick={() => setExpandedOrder(isOpen ? null : o.id)}
@@ -3313,7 +3457,308 @@ export function AdminDashboard() {
             </div>
           </div>
         )}
+        {/* ================= API / INTEGRATIONS HUB TAB ================= */}
+        {tab === "integrations" && (
+          <div className="space-y-6">
+            <div className="rounded-2xl border border-[#eee8f3] bg-white p-6">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div>
+                  <h2 className="flex items-center gap-2 font-display text-lg font-bold">
+                    <Plug size={18} className="text-vibe" /> Centralized API &amp; Integrations Hub
+                  </h2>
+                  <p className="mt-1 max-w-2xl text-xs leading-5 text-[#68636e]">
+                    Configure Pakistani payment gateways, COD courier APIs, and Meta WhatsApp Cloud API in one place. All API keys and tokens are encrypted at rest with AES-256-GCM and masked after saving. Keep providers in <b>Simulation</b> mode until live credentials are ready.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 text-[11px] font-bold text-[#68636e]">
+                  <span className="rounded-full bg-[#f5f0fa] px-3 py-1 text-vibe">
+                    {integrations.filter((i) => i.enabled).length} Enabled
+                  </span>
+                  <span className="rounded-full bg-emerald-50 px-3 py-1 text-emerald-700">
+                    {integrations.filter((i) => i.mode === "live" && i.enabled).length} Live
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {[
+              {
+                category: "payment",
+                title: "Payment Gateways (Pakistan)",
+                subtitle: "Connect JazzCash, EasyPaisa, Safepay, and FastPay / PayFast PK.",
+              },
+              {
+                category: "courier",
+                title: "Couriers & COD Logistics",
+                subtitle: "Connect PostEx, Leopards Courier, TCS Express, Daraz Express (DEX), Trax, and M&P.",
+              },
+              {
+                category: "communication",
+                title: "Communication (Meta WhatsApp Cloud API)",
+                subtitle: "Send order confirmation messages with Confirm Dispatch / Cancel Order links.",
+              },
+            ].map((section) => {
+              const items = integrations.filter((i) => i.category === section.category);
+              return (
+                <div key={section.category} className="space-y-3">
+                  <div>
+                    <h3 className="font-display text-base font-bold text-ink">{section.title}</h3>
+                    <p className="text-xs text-[#68636e]">{section.subtitle}</p>
+                  </div>
+
+                  {items.length === 0 ? (
+                    <div className="rounded-2xl border border-dashed border-[#dfd7e8] bg-white p-6 text-xs text-[#68636e]">
+                      No providers loaded yet. Restart the server so migration 015 runs, then click Refresh.
+                    </div>
+                  ) : (
+                    <div className="grid gap-4 lg:grid-cols-2">
+                      {items.map((item) => {
+                        const draft = getIntegrationDraft(item);
+                        const busy = integrationBusy[item.provider_key];
+                        const testRes = integrationTestResults[item.provider_key];
+                        return (
+                          <div
+                            key={item.provider_key}
+                            className="flex flex-col justify-between rounded-2xl border border-[#eee8f3] bg-white p-5 shadow-2xs"
+                          >
+                            <div>
+                              <div className="flex flex-wrap items-start justify-between gap-2">
+                                <div>
+                                  <h4 className="font-display text-sm font-extrabold text-ink">
+                                    {item.display_name}
+                                  </h4>
+                                  <p className="mt-0.5 text-[11px] leading-4 text-[#68636e]">
+                                    {item.description}
+                                  </p>
+                                </div>
+                                <span
+                                  className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold uppercase ${
+                                    draft.enabled
+                                      ? draft.mode === "live"
+                                        ? "bg-emerald-50 text-emerald-700"
+                                        : "bg-amber-50 text-amber-700"
+                                      : "bg-[#f3eff7] text-[#777]"
+                                  }`}
+                                >
+                                  {draft.enabled ? draft.mode : "Disabled"}
+                                </span>
+                              </div>
+
+                              <div className="mt-4 flex flex-wrap items-center gap-4 border-y border-[#f3eff7] py-3 text-xs">
+                                <label className="flex cursor-pointer items-center gap-2 font-bold text-ink">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(draft.enabled)}
+                                    onChange={(e) =>
+                                      updateIntegrationDraft(item, (cur) => ({
+                                        ...cur,
+                                        enabled: e.target.checked,
+                                      }))
+                                    }
+                                  />
+                                  Enabled
+                                </label>
+                                <div className="flex items-center gap-2">
+                                  <span className="text-[11px] font-bold text-[#68636e]">Mode:</span>
+                                  <select
+                                    value={draft.mode}
+                                    onChange={(e) =>
+                                      updateIntegrationDraft(item, (cur) => ({
+                                        ...cur,
+                                        mode: e.target.value === "live" ? "live" : "simulation",
+                                      }))
+                                    }
+                                    className="rounded-lg border border-[#e8e1ee] bg-white px-2.5 py-1 text-[11px] font-bold outline-none focus:border-vibe"
+                                  >
+                                    <option value="simulation">Simulation (No API needed)</option>
+                                    <option value="live">Live API</option>
+                                  </select>
+                                </div>
+                              </div>
+
+                              <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                                {(item.fields || []).map((field) => {
+                                  const isSecret = Boolean(field.secret);
+                                  const hasSavedSecret = Boolean(item.secret_flags?.[field.key]);
+                                  return (
+                                    <div key={field.key} className="sm:col-span-1">
+                                      <label className="mb-1 flex items-center justify-between text-[11px] font-bold text-[#4e4756]">
+                                        <span>{field.label}</span>
+                                        {isSecret && hasSavedSecret && (
+                                          <span className="text-[10px] font-extrabold text-emerald-600">
+                                            Saved
+                                          </span>
+                                        )}
+                                      </label>
+                                      <input
+                                        type={isSecret ? "password" : "text"}
+                                        autoComplete="off"
+                                        value={
+                                          isSecret
+                                            ? draft.secrets?.[field.key] || ""
+                                            : draft.config?.[field.key] || ""
+                                        }
+                                        placeholder={
+                                          isSecret && hasSavedSecret
+                                            ? "•••••••• (saved)"
+                                            : field.placeholder || ""
+                                        }
+                                        onChange={(e) =>
+                                          updateIntegrationDraft(item, (cur) =>
+                                            isSecret
+                                              ? {
+                                                  ...cur,
+                                                  secrets: {
+                                                    ...(cur.secrets || {}),
+                                                    [field.key]: e.target.value,
+                                                  },
+                                                }
+                                              : {
+                                                  ...cur,
+                                                  config: {
+                                                    ...(cur.config || {}),
+                                                    [field.key]: e.target.value,
+                                                  },
+                                                }
+                                          )
+                                        }
+                                        className="w-full rounded-lg border border-[#e8e1ee] bg-white px-3 py-2 text-xs outline-none focus:border-vibe"
+                                      />
+                                    </div>
+                                  );
+                                })}
+                              </div>
+
+                              {testRes && (
+                                <div
+                                  className={`mt-3 rounded-xl border px-3 py-2 text-[11px] font-semibold ${
+                                    testRes.ok
+                                      ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                                      : "border-amber-200 bg-amber-50 text-amber-800"
+                                  }`}
+                                >
+                                  {testRes.message}
+                                  {Array.isArray(testRes.missing) && testRes.missing.length > 0 && (
+                                    <span className="mt-1 block text-[10px] opacity-90">
+                                      Missing: {testRes.missing.join(", ")}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[#f3eff7] pt-3">
+                              <span className="text-[10px] text-[#8c8495]">
+                                {item.updated_at
+                                  ? `Updated ${new Date(item.updated_at).toLocaleString()}`
+                                  : "Not saved yet"}
+                              </span>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={Boolean(busy)}
+                                  onClick={() => handleTestIntegration(item)}
+                                  className="rounded-lg border border-[#e8e1ee] px-3 py-1.5 text-[11px] font-bold text-ink transition hover:border-vibe disabled:opacity-50"
+                                >
+                                  {busy === "test" ? "TESTING..." : "TEST"}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={Boolean(busy)}
+                                  onClick={() => handleSaveIntegration(item)}
+                                  className="rounded-lg bg-vibe px-4 py-1.5 text-[11px] font-extrabold text-white transition hover:bg-indigo disabled:opacity-50"
+                                >
+                                  {busy === "save" ? "SAVING..." : "SAVE"}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </main>
+
+      {/* ================= WHATSAPP CONFIRMATION LINK MODAL ================= */}
+      {confirmModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-lg rounded-3xl bg-white p-6 shadow-2xl sm:p-7">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="inline-flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-widest text-emerald-700">
+                  <CheckCircle2 size={13} />
+                  {confirmModal.mode === "live"
+                    ? "WhatsApp Message Sent (Live)"
+                    : "WhatsApp Confirmation Ready (Simulation)"}
+                </p>
+                <h2 className="mt-1 font-display text-xl font-extrabold">
+                  Order {confirmModal.orderNumber}
+                </h2>
+                <p className="mt-1 text-xs text-[#68636e]">
+                  {confirmModal.customerName} · {confirmModal.phone || "No phone"}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmModal(null)}
+                className="rounded-full p-1.5 text-[#777] hover:bg-[#f3eff7]"
+                aria-label="Close"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {confirmModal.messagePreview && (
+              <div className="mt-4 rounded-2xl border border-[#eee8f3] bg-[#fbf9fd] p-3.5 text-xs leading-5 text-[#4e4756] whitespace-pre-line">
+                {confirmModal.messagePreview}
+              </div>
+            )}
+
+            <div className="mt-4">
+              <label className="mb-1 block text-[11px] font-bold text-[#68636e]">
+                Customer Confirm / Cancel Dispatch Link
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  readOnly
+                  value={confirmModal.confirmUrl}
+                  className="flex-1 rounded-lg border border-[#e8e1ee] bg-[#faf8fc] px-3 py-2 text-xs text-ink"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleCopyText(confirmModal.confirmUrl, "Confirmation link")}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#e8e1ee] px-3 py-2 text-xs font-bold hover:border-vibe"
+                >
+                  <Copy size={13} /> Copy
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-5 flex justify-end gap-2">
+              <a
+                href={confirmModal.confirmUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-100"
+              >
+                OPEN CUSTOMER PAGE
+              </a>
+              <button
+                type="button"
+                onClick={() => setConfirmModal(null)}
+                className="rounded-lg bg-vibe px-5 py-2 text-xs font-extrabold text-white hover:bg-indigo"
+              >
+                DONE
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ================= 2FA BACKUP CODES MODAL ================= */}
       {backupCodesModal && (

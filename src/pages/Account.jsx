@@ -1,3 +1,4 @@
+import { ADDRESS_PATTERN_HINT, validateAddressPattern } from "../constants/addressPattern";
 import { PAKISTAN_CITIES } from "../constants/pakistanCities";
 import { useEffect, useState } from "react";
 import {
@@ -782,6 +783,21 @@ export function AccountPage() {
             className="rounded-2xl border border-[#eee8f3] bg-white p-6"
           >
             <h2 className="font-display text-lg font-bold">Saved shipment profile</h2>
+            <p className="mt-1 text-[11px] font-medium text-[#7c7386]">
+              {ADDRESS_PATTERN_HINT}
+            </p>
+            {(profileAddr.house || profileAddr.street) && (() => {
+              const check = validateAddressPattern(joinAddressParts(profileAddr));
+              return check.valid ? (
+                <p className="mt-1 text-[10px] font-bold text-emerald-600">
+                  Address pattern verified for faster courier delivery.
+                </p>
+              ) : (
+                <p className="mt-1 text-[10px] font-bold text-amber-600">
+                  Tip — missing: {check.missing.join(", ")}
+                </p>
+              );
+            })()}
             <div className="mt-4 space-y-3">
               <label className="block text-xs font-bold">
                 Full name
