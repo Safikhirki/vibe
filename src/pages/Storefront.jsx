@@ -2768,7 +2768,7 @@ export function Checkout() {
       setCodToken("");
       setCodVerifiedPhone("");
       if (res.dev_otp) setCodDevOtp(res.dev_otp);
-      notify("Verification code sent to your phone.", "success");
+      notify(res.message || "Verification code sent to your phone.", "success");
     } catch (err) {
       notify(err.message, "error");
     } finally {

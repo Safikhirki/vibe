@@ -1,7 +1,13 @@
 import crypto from "node:crypto";
 
+export const DEFAULT_FALLBACK_COD_OTP = "123456";
+
 export function generateCodOtp() {
   return String(crypto.randomInt(100000, 1000000)).padStart(6, "0");
+}
+
+export function resolveCodOtpCode({ hasLiveChannel = false } = {}) {
+  return hasLiveChannel ? generateCodOtp() : DEFAULT_FALLBACK_COD_OTP;
 }
 
 export function generateCodVerificationToken() {

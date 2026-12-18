@@ -1,11 +1,27 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { generateCodOtp, generateCodVerificationToken, nextFailedAttemptState } from "./cod-otp.js";
+import {
+  DEFAULT_FALLBACK_COD_OTP,
+  generateCodOtp,
+  generateCodVerificationToken,
+  nextFailedAttemptState,
+  resolveCodOtpCode,
+} from "./cod-otp.js";
 
 test("COD OTP is six digits", () => {
   for (let i = 0; i < 20; i += 1) {
     assert.match(generateCodOtp(), /^\d{6}$/);
   }
+});
+
+test("COD OTP falls back to 123456 only when no live WhatsApp/SMS channel is active", () => {
+  assert.equal(resolveCodOtpCode({ hasLiveChannel: false }), DEFAULT_FALLBACK_COD_OTP);
+  assert.equal(resolveCodOtpCode({ hasLiveChannel: false }), "123456");
+  const liveSamples = new Set(Array.from({ length: 15 }, () => resolveCodOtpCode({ hasLiveChannel: true })));
+  for (const code of liveSamples) {
+    assert.match(code, /^\d{6}$/);
+  }
+  assert.ok(liveSamples.size > 1, "live mode should generate random OTPs rather than a fixed code");
 });
 
 test("COD verification token is a 32-byte random base64url token", () => {

@@ -12,7 +12,7 @@ import { formatCardForAdmin } from "./cards.js";
 import { createSeoRouter, createSpaSeoHandler } from "./routes/seo.js";
 import { mapGoogleProductCategory, resolveAbsoluteImageUrl } from "./seo.js";
 import { adjustOrderStock, restoreOrderStockOnce } from "./stock.js";
-import { generateCodOtp, generateCodVerificationToken, nextFailedAttemptState } from "./cod-otp.js";
+import { resolveCodOtpCode, generateCodVerificationToken, nextFailedAttemptState } from "./cod-otp.js";
 import { DUMMY_PRODUCTS, DUMMY_SKU_PREFIX } from "./dummy-products.js";
 import {
   INTEGRATION_CATALOG,
@@ -2462,7 +2462,18 @@ app.post(
         return res.status(429).json({ error: "Too many OTP requests for this phone. Please try again later." });
       }
 
-      const otp = generateCodOtp();
+      const waConfig = await loadIntegrationConfig(pool, "meta_whatsapp");
+      const whatsappLive = Boolean(
+        waConfig &&
+          waConfig.enabled &&
+          waConfig.mode === "live" &&
+          waConfig.config?.phone_number_id &&
+          waConfig.secrets?.access_token
+      );
+      const smsWebhook = (process.env.SMS_WEBHOOK_URL || "").trim();
+      const hasLiveChannel = whatsappLive || Boolean(smsWebhook);
+
+      const otp = resolveCodOtpCode({ hasLiveChannel });
       const otpHash = sha256Hex(`${phoneNorm}:${otp}`);
       const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
 
@@ -2483,15 +2494,21 @@ app.post(
       await client.query("COMMIT");
       client.release();
 
-      const smsWebhook = (process.env.SMS_WEBHOOK_URL || "").trim();
-      if (smsWebhook) {
+      const otpMessage = `Your Vibe It COD verification code is ${otp}. Valid for 10 minutes.`;
+      if (whatsappLive) {
+        try {
+          await sendWhatsAppTextReply(pool, { phone: phoneNorm, message: otpMessage });
+        } catch (waErr) {
+          logServerError(req, "cod_whatsapp_dispatch", waErr);
+        }
+      } else if (smsWebhook) {
         try {
           await fetch(smsWebhook, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               phone: phoneNorm,
-              message: `Your Vibe It COD verification code is ${otp}. Valid for 10 minutes.`,
+              message: otpMessage,
             }),
           });
         } catch (smsErr) {
@@ -2511,8 +2528,13 @@ app.post(
 
       res.json({
         ok: true,
-        message: "Verification code sent to your phone.",
-        ...(process.env.NODE_ENV === "development" && !smsWebhook ? { dev_otp: otp } : {}),
+        channel: whatsappLive ? "whatsapp" : smsWebhook ? "sms" : "default",
+        message: whatsappLive
+          ? "Verification code sent to your WhatsApp."
+          : smsWebhook
+            ? "Verification code sent to your phone."
+            : "Verification code ready. Enter 123456 to continue.",
+        ...(!hasLiveChannel && process.env.NODE_ENV === "development" ? { dev_otp: otp } : {}),
       });
     } catch (err) {
       try { await client.query("ROLLBACK"); } catch {}
