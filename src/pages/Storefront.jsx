@@ -3011,21 +3011,14 @@ export function Checkout() {
                   const check = validateAddressPattern(form.street_address);
                   if (!check.valid) {
                     return (
-                      <span
-                        className={`mt-1 block text-[10px] font-bold ${
-                          check.level === "error" ? "text-red-600" : "text-amber-600"
-                        }`}
-                      >
-                        {check.level === "error" ? "Invalid: " : "Tip — add: "}
-                        {check.missing.join(" · ")}
+                      <span className="mt-1 block text-[10px] font-bold text-red-600">
+                        ✕ Please provide the correct address.
                       </span>
                     );
                   }
                   return (
                     <span className="mt-1 block space-y-0.5 text-[10px] font-bold">
-                      <span className="block text-emerald-600">
-                        ✓ {check.styleLabel} — ready for courier dispatch.
-                      </span>
+                      <span className="block text-emerald-600">✓ Looks good</span>
                       {check.warnings?.map((w) => (
                         <span key={w} className="block text-amber-600">
                           {w}
