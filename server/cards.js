@@ -30,7 +30,7 @@ export function detectCardBrand(digits) {
   return "Card";
 }
 
-export function validateNewCardInput({ card_number, cardholder_name, exp_month, exp_year, cvv }) {
+export function validateNewCardInput({ card_number, cardholder_name, exp_month, exp_year }) {
   const digits = normalizeCardDigits(card_number);
   if (!isValidLuhn(digits)) {
     return { valid: false, error: "Please enter a valid debit or credit card number." };
@@ -55,13 +55,6 @@ export function validateNewCardInput({ card_number, cardholder_name, exp_month, 
   }
   if (year === currentYear && month < currentMonth) {
     return { valid: false, error: "This card has already expired." };
-  }
-
-  if (cvv !== undefined && cvv !== null && String(cvv).trim() !== "") {
-    const cleanCvv = normalizeCardDigits(cvv);
-    if (cleanCvv.length < 3 || cleanCvv.length > 4) {
-      return { valid: false, error: "CVV must be 3 or 4 digits (verified only, never stored)." };
-    }
   }
 
   const brand = detectCardBrand(digits);

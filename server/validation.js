@@ -387,6 +387,7 @@ export const createOrderBodySchema = z
       })
       .optional()
       .default("cod"),
+    saved_card_id: z.coerce.number().int().positive().optional().nullable(),
     cod_verification_token: z
       .string()
       .trim()

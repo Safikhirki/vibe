@@ -1772,12 +1772,29 @@ app.post(
       const dbEnabledGateway =
         Boolean(loadedPaymentGateway?.enabled) &&
         isGatewayConfigured(normalizedPaymentMethod, loadedPaymentGateway);
-      if (
-        !GATEWAY_METHODS.has(normalizedPaymentMethod) ||
-        (process.env.ENABLE_ONLINE_PAYMENTS !== "true" && !dbEnabledGateway)
-      ) {
-        return res.status(400).json({ error: "Online payments are currently disabled." });
+      const devSandbox =
+        process.env.NODE_ENV === "development" &&
+        process.env.ENABLE_ONLINE_PAYMENTS === "true" &&
+        process.env.ENABLE_PAYMENT_SANDBOX === "true";
+      if (!GATEWAY_METHODS.has(normalizedPaymentMethod) || (!dbEnabledGateway && !devSandbox)) {
+        return res.status(400).json({ error: "Selected online payment gateway is currently disabled." });
       }
+    }
+
+    let selectedSavedCardRef = "";
+    const requestedSavedCardId = req.validated.body.saved_card_id;
+    if (requestedSavedCardId) {
+      if (!verifiedUser) {
+        return res.status(401).json({ error: "Sign in to use a saved card." });
+      }
+      const { rows: cardRows } = await pool.query(
+        `SELECT id, brand, last4 FROM user_saved_cards WHERE id = $1 AND user_id = $2 LIMIT 1`,
+        [requestedSavedCardId, verifiedUser.id]
+      );
+      if (!cardRows.length) {
+        return res.status(400).json({ error: "Selected saved card was not found on your account." });
+      }
+      selectedSavedCardRef = `${cardRows[0].brand} •••• ${cardRows[0].last4}`;
     }
 
     // Merge quantities by (product_id, variant_id || 0)
@@ -2218,7 +2235,7 @@ app.post(
           createdOrder.id,
           payment_method,
           totalAmount,
-          payment_reference,
+          payment_reference || selectedSavedCardRef,
           gatewayName,
         ]
       );

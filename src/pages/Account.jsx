@@ -131,7 +131,6 @@ export function AccountPage() {
     card_number: "",
     exp_month: "",
     exp_year: "",
-    cvv: "",
     is_default: true,
   });
 
@@ -162,7 +161,6 @@ export function AccountPage() {
           card_number: cardForm.card_number,
           exp_month: Number(cardForm.exp_month),
           exp_year: Number(cardForm.exp_year),
-          cvv: cardForm.cvv,
           is_default: cardForm.is_default,
         },
       });
@@ -172,8 +170,7 @@ export function AccountPage() {
         card_number: "",
         exp_month: "",
         exp_year: "",
-        cvv: "",
-        is_default: false,
+            is_default: false,
       });
       setShowAddCard(false);
       fetchMyCards();
@@ -1118,9 +1115,9 @@ export function AccountPage() {
                     className="mt-1 w-full rounded-lg border border-[#e8e1ee] bg-white px-3 py-2 font-mono text-sm font-normal outline-none focus:border-vibe"
                   />
                 </label>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 gap-2">
                   <label className="block text-xs font-bold">
-                    MM *
+                    Expiry Month (MM) *
                     <input
                       required
                       inputMode="numeric"
@@ -1132,7 +1129,7 @@ export function AccountPage() {
                     />
                   </label>
                   <label className="block text-xs font-bold">
-                    YYYY *
+                    Expiry Year (YYYY) *
                     <input
                       required
                       inputMode="numeric"
@@ -1143,22 +1140,7 @@ export function AccountPage() {
                       className="mt-1 w-full rounded-lg border border-[#e8e1ee] bg-white px-2.5 py-2 text-center font-mono text-sm font-normal outline-none focus:border-vibe"
                     />
                   </label>
-                  <label className="block text-xs font-bold">
-                    CVV
-                    <input
-                      type="password"
-                      inputMode="numeric"
-                      maxLength={4}
-                      value={cardForm.cvv}
-                      onChange={(e) => setCardForm({ ...cardForm, cvv: e.target.value.replace(/\D/g, "").slice(0, 4) })}
-                      placeholder="•••"
-                      className="mt-1 w-full rounded-lg border border-[#e8e1ee] bg-white px-2.5 py-2 text-center font-mono text-sm font-normal outline-none focus:border-vibe"
-                    />
-                  </label>
                 </div>
-                <p className="text-[10px] text-[#7c7386]">
-                  CVV is checked only and is never stored on our servers.
-                </p>
                 <button
                   disabled={cardBusy}
                   className="w-full rounded-lg bg-vibe py-2.5 text-xs font-extrabold text-white transition hover:bg-indigo disabled:opacity-50"

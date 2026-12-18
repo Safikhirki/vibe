@@ -2629,6 +2629,31 @@ export function Checkout() {
       easypaisa: false,
     },
   });
+  const [savedCards, setSavedCards] = useState([]);
+  const [selectedSavedCardId, setSelectedSavedCardId] = useState(null);
+
+  useEffect(() => {
+    if (!user) {
+      setSavedCards([]);
+      setSelectedSavedCardId(null);
+      return;
+    }
+    let active = true;
+    apiFetch("/api/account/cards")
+      .then((d) => {
+        if (!active) return;
+        const list = d.cards || [];
+        setSavedCards(list);
+        const def = list.find((c) => c.is_default) || list[0];
+        setSelectedSavedCardId(def ? def.id : null);
+      })
+      .catch(() => {
+        if (active) setSavedCards([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user?.id]);
 
   useEffect(() => {
     let active = true;
@@ -2790,6 +2815,7 @@ export function Checkout() {
       const orderBody = {
         ...form,
         payment_method: payment,
+        ...(payment === "safepay" && selectedSavedCardId ? { saved_card_id: selectedSavedCardId } : {}),
         payment_reference: paymentRef,
         cod_verification_token: payment === "cod" ? codToken : "",
         promo_code: appliedPromo?.code && (discount > 0 || appliedPromo.free_shipping) ? appliedPromo.code : "",
@@ -3087,6 +3113,53 @@ export function Checkout() {
                 </label>
               ))}
             </div>
+
+            {payment === "safepay" && user && savedCards.length > 0 && (
+              <div className="mt-4 rounded-xl border border-[#e8e1ee] bg-[#fbf9fd] p-4">
+                <p className="text-xs font-extrabold text-ink">Choose a saved card</p>
+                <div className="mt-2.5 space-y-2">
+                  {savedCards.map((card) => (
+                    <label
+                      key={card.id}
+                      className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-xs transition ${
+                        selectedSavedCardId === card.id
+                          ? "border-vibe bg-white"
+                          : "border-[#e8e1ee] bg-white/60"
+                      }`}
+                    >
+                      <span className="flex items-center gap-2">
+                        <input
+                          type="radio"
+                          name="saved_card"
+                          checked={selectedSavedCardId === card.id}
+                          onChange={() => setSelectedSavedCardId(card.id)}
+                        />
+                        <b>{card.brand}</b>
+                        <span className="font-mono font-bold text-[#4e4756]">{card.masked_number}</span>
+                      </span>
+                      <span className="text-[11px] text-[#68636e]">
+                        Exp {String(card.exp_month).padStart(2, "0")}/{card.exp_year}
+                      </span>
+                    </label>
+                  ))}
+                  <label
+                    className={`flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-xs transition ${
+                      selectedSavedCardId === null
+                        ? "border-vibe bg-white"
+                        : "border-[#e8e1ee] bg-white/60"
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="saved_card"
+                      checked={selectedSavedCardId === null}
+                      onChange={() => setSelectedSavedCardId(null)}
+                    />
+                    <span className="font-semibold text-[#5c5663]">Use another card at Safepay checkout</span>
+                  </label>
+                </div>
+              </div>
+            )}
 
             {payment === "cod" && (
               <div className="mt-4 rounded-xl border border-[#e8e1ee] bg-[#fbf9fd] p-4">
