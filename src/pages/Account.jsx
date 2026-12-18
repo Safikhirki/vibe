@@ -166,7 +166,7 @@ export function AccountPage() {
           is_default: cardForm.is_default,
         },
       });
-      notify("Card encrypted and saved to your account.", "success");
+      notify("Card saved securely to your account.", "success");
       setCardForm({
         cardholder_name: user?.name || "",
         card_number: "",
@@ -1086,7 +1086,7 @@ export function AccountPage() {
             </div>
             <p className="mt-1.5 flex items-center gap-1.5 text-[11px] text-[#68636e]">
               <Lock size={12} className="shrink-0 text-emerald-600" />
-              AES-256 encrypted. Only visible in your account; store staff only see the last 4 digits.
+              Only visible in your account; store staff only see the last 4 digits.
             </p>
 
             {showAddCard && (
@@ -1163,7 +1163,7 @@ export function AccountPage() {
                   disabled={cardBusy}
                   className="w-full rounded-lg bg-vibe py-2.5 text-xs font-extrabold text-white transition hover:bg-indigo disabled:opacity-50"
                 >
-                  {cardBusy ? "ENCRYPTING & SAVING..." : "SAVE ENCRYPTED CARD"}
+                  {cardBusy ? "SAVING..." : "SAVE CARD"}
                 </button>
               </form>
             )}
@@ -1173,7 +1173,7 @@ export function AccountPage() {
                 <p className="text-xs text-[#777]">Loading saved cards...</p>
               ) : savedCards.length === 0 ? (
                 <p className="rounded-xl bg-[#fbf9fd] p-3.5 text-xs text-[#777]">
-                  No cards saved yet. Add a debit or credit card to store it securely with AES-256 encryption.
+                  No cards saved yet. Add a debit or credit card to store it securely.
                 </p>
               ) : (
                 savedCards.map((card) => (
