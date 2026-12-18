@@ -1358,6 +1358,9 @@ export function ProductDetail() {
   const [eligibility, setEligibility] = useState(null);
   const [submittingReview, setSubmittingReview] = useState(false);
   const [highlightedQuestionId, setHighlightedQuestionId] = useState(null);
+  const [questions, setQuestions] = useState([]);
+  const [qForm, setQForm] = useState({ asker_name: "", question: "" });
+  const [submittingQuestion, setSubmittingQuestion] = useState(false);
   const location = useLocation();
 
   useEffect(() => {
@@ -1372,9 +1375,6 @@ export function ProductDetail() {
       return () => clearTimeout(t);
     }
   }, [location.hash, questions]);
-  const [questions, setQuestions] = useState([]);
-  const [qForm, setQForm] = useState({ asker_name: "", question: "" });
-  const [submittingQuestion, setSubmittingQuestion] = useState(false);
   const [notifyEmail, setNotifyEmail] = useState("");
   const [notifySaving, setNotifySaving] = useState(false);
   const [notifyDone, setNotifyDone] = useState("");

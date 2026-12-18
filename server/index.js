@@ -1781,6 +1781,13 @@ app.post(
       }
     }
 
+    let verifiedUser;
+    try {
+      verifiedUser = await resolveAuthenticatedUser(req);
+    } catch (err) {
+      return sendRouteError(req, res, "order_user_verify", err, "Could not place order.");
+    }
+
     let selectedSavedCardRef = "";
     const requestedSavedCardId = req.validated.body.saved_card_id;
     if (requestedSavedCardId) {
@@ -1833,13 +1840,6 @@ app.post(
     const variantIds = variantEntries.map((e) => e.variant_id);
     const variantProductIds = variantEntries.map((e) => e.product_id);
     const variantQuantities = variantEntries.map((e) => e.qty);
-
-    let verifiedUser;
-    try {
-      verifiedUser = await resolveAuthenticatedUser(req);
-    } catch (err) {
-      return sendRouteError(req, res, "order_user_verify", err, "Could not place order.");
-    }
 
     const idemScope = idemKey
       ? verifiedUser?.id
