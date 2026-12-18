@@ -287,7 +287,7 @@ export function Header() {
             : "border-b border-transparent bg-transparent"
         }`}
       >
-        <div className="mx-auto flex h-[76px] max-w-[1320px] items-center justify-between gap-3 px-4 sm:gap-4 sm:px-6">
+        <div className={`mx-auto flex h-[76px] items-center justify-between gap-3 px-4 sm:gap-4 sm:px-6 ${isAdmin ? "max-w-[1520px] sm:px-8" : "max-w-[1320px]"}`}>
           {isAdmin ? (
             <>
               <div className="flex shrink-0 items-center gap-2.5 sm:gap-3">

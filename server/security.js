@@ -24,6 +24,20 @@ export function requestIdMiddleware(req, res, next) {
   next();
 }
 
+export function redactSensitivePath(rawPath) {
+  const str = String(rawPath || "");
+  if (!str) return "";
+  return str
+    .replace(
+      /(\/(?:api\/confirmations|confirm-order|api\/auth\/verify-email|api\/auth\/reset-password)\/)([^/?#]+)/gi,
+      "$1[REDACTED]"
+    )
+    .replace(
+      /([?&](?:token|secret|key|password|code|hub\.verify_token)=)([^&#]*)/gi,
+      "$1[REDACTED]"
+    );
+}
+
 export function logServerError(req, context, err) {
   const entry = {
     level: "error",
@@ -31,7 +45,7 @@ export function logServerError(req, context, err) {
     requestId: req?.requestId || "unknown",
     context,
     method: req?.method,
-    path: req?.originalUrl,
+    path: redactSensitivePath(req?.originalUrl),
     errorName: err?.name || "Error",
     errorCode: err?.code || undefined,
     message: err?.message || String(err),

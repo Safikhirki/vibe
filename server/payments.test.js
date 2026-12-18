@@ -244,3 +244,86 @@ test("JazzCash and Easypaisa checkout session builders return signed POST payloa
     }
   );
 });
+
+test("Admin API Hub DB config overrides .env for checkout and webhooks when enabled", async () => {
+  const order = { order_number: "VIBE-2099", total_amount: 4200 };
+  const jcLoaded = {
+    enabled: true,
+    mode: "live",
+    config: { merchant_id: "DB_MC_999", return_url: "/api/payments/jazzcash/return" },
+    secrets: { password: "db-secret-password", integrity_salt: "DB_SALT_999" },
+  };
+  const epLoaded = {
+    enabled: true,
+    mode: "live",
+    config: { store_id: "DB_STORE_77" },
+    secrets: { hash_key: "abcdef1234567890" },
+  };
+  const disabledJc = {
+    enabled: false,
+    mode: "live",
+    config: { merchant_id: "DB_MC_999" },
+    secrets: { integrity_salt: "DB_SALT_999" },
+  };
+
+  await withEnv(
+    {
+      NODE_ENV: "production",
+      JAZZCASH_MERCHANT_ID: undefined,
+      JAZZCASH_PASSWORD: undefined,
+      JAZZCASH_INTEGRITY_SALT: undefined,
+      EASYPAISA_STORE_ID: undefined,
+      EASYPAISA_HASH_KEY: undefined,
+    },
+    async () => {
+      assert.equal(isGatewayConfigured("jazzcash", disabledJc), false);
+      assert.equal(isGatewayConfigured("jazzcash", jcLoaded), true);
+      assert.equal(getGatewayWebhookSecret("jazzcash", jcLoaded), "DB_SALT_999");
+      assert.equal(getGatewayWebhookSecret("jazzcash", disabledJc), "DB_SALT_999");
+
+      const jcSession = await createGatewayCheckoutSession({
+        order,
+        method: "jazzcash",
+        loadedConfig: jcLoaded,
+      });
+      assert.equal(jcSession.mode, "live");
+      assert.ok(!jcSession.checkoutUrl.includes("sandbox."));
+      assert.equal(jcSession.fields.pp_MerchantID, "DB_MC_999");
+      assert.ok(jcSession.fields.pp_ReturnURL.endsWith("/api/payments/jazzcash/return"));
+      assert.equal(
+        jcSession.fields.pp_SecureHash,
+        computeJazzCashSecureHash(jcSession.fields, "DB_SALT_999")
+      );
+
+      const jcWebhookBody = {
+        pp_MerchantID: "DB_MC_999",
+        pp_Amount: "420000",
+        order_number: "VIBE-2099",
+      };
+      const jcSig = computeJazzCashSecureHash(jcWebhookBody, "DB_SALT_999");
+      assert.equal(
+        verifyGatewayWebhook({
+          gateway: "jazzcash",
+          rawBody: "",
+          headers: {},
+          body: { ...jcWebhookBody, pp_SecureHash: jcSig },
+          loadedConfig: jcLoaded,
+        }).valid,
+        true
+      );
+
+      const epSession = await createGatewayCheckoutSession({
+        order,
+        method: "easypaisa",
+        loadedConfig: epLoaded,
+      });
+      assert.equal(epSession.mode, "live");
+      assert.ok(!epSession.checkoutUrl.includes("easypaystg."));
+      assert.equal(epSession.fields.storeId, "DB_STORE_77");
+      assert.equal(
+        epSession.fields.merchantHashedReq,
+        computeEasypaisaHash(epSession.fields, "abcdef1234567890")
+      );
+    }
+  );
+});

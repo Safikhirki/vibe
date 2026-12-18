@@ -107,6 +107,12 @@ export const registerBodySchema = z
       .string()
       .trim()
       .max(300, "Address cannot exceed 300 characters.")
+      .refine((v) => !v || /[a-z]/i.test(v), {
+        message: "Address must include area or street words, not only numbers.",
+      })
+      .refine((v) => !v || !/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(v), {
+        message: "Please do not put an email address in the address field.",
+      })
       .optional()
       .default(""),
   })
@@ -160,6 +166,12 @@ export const updateProfileBodySchema = z
       .string()
       .trim()
       .max(300, "Address cannot exceed 300 characters.")
+      .refine((v) => !v || /[a-z]/i.test(v), {
+        message: "Address must include area or street words, not only numbers.",
+      })
+      .refine((v) => !v || !/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(v), {
+        message: "Please do not put an email address in the address field.",
+      })
       .optional(),
   })
   .strict();
@@ -344,8 +356,14 @@ export const createOrderBodySchema = z
     street_address: z
       .string({ message: "Street address is required." })
       .trim()
-      .min(3, "Please enter a valid street address.")
-      .max(300, "Street address cannot exceed 300 characters."),
+      .min(6, "Please enter a complete delivery address (at least 6 characters).")
+      .max(300, "Street address cannot exceed 300 characters.")
+      .refine((v) => /[a-z]/i.test(v), {
+        message: "Delivery address must include area or street words, not only numbers.",
+      })
+      .refine((v) => !/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(v), {
+        message: "Please do not put an email address in the delivery address field.",
+      }),
     city: z
       .string({ message: "City is required." })
       .trim()
@@ -891,7 +909,20 @@ export const adminAuditLogsQuerySchema = z
   .object({
     limit: z.coerce.number().int().min(1).max(100).optional().default(50),
     entity_type: z
-      .enum(["all", "product", "order", "promo", "account", "shipping", ""])
+      .enum([
+        "all",
+        "product",
+        "product_variant",
+        "order",
+        "promo",
+        "account",
+        "shipping",
+        "bucket",
+        "notification",
+        "review",
+        "integration",
+        "",
+      ])
       .optional(),
     action: z.string().trim().max(64).optional(),
   })

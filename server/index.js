@@ -6,6 +6,9 @@ import { fileURLToPath } from "node:url";
 import * as Sentry from "@sentry/node";
 import express from "express";
 import multer from "multer";
+import { createPaymentsRouter } from "./routes/payments.js";
+import { createSeoRouter, createSpaSeoHandler } from "./routes/seo.js";
+import { mapGoogleProductCategory, resolveAbsoluteImageUrl } from "./seo.js";
 import { adjustOrderStock, restoreOrderStockOnce } from "./stock.js";
 import { generateCodOtp, generateCodVerificationToken, nextFailedAttemptState } from "./cod-otp.js";
 import { DUMMY_PRODUCTS, DUMMY_SKU_PREFIX } from "./dummy-products.js";
@@ -18,6 +21,13 @@ import {
   loadIntegrationConfig,
   testIntegrationReadiness,
   sendWhatsAppOrderConfirmation,
+  verifyWhatsAppWebhookToken,
+  verifyWhatsAppWebhookSignature,
+  validateIntegrationsEnv,
+  sendWhatsAppTextReply,
+  classifyCustomerMessage,
+  detectCustomerReplyIntent,
+  buildCustomerReply,
 } from "./integrations.js";
 import {
   pool,
@@ -1752,10 +1762,17 @@ app.post(
         return res.status(400).json({ error: "Bank transfer payments are currently disabled." });
       }
     }
-    if (onlinePaymentMethods.has(String(payment_method).toLowerCase())) {
+    const normalizedPaymentMethod = String(payment_method).toLowerCase();
+    const loadedPaymentGateway = GATEWAY_METHODS.has(normalizedPaymentMethod)
+      ? await loadIntegrationConfig(pool, normalizedPaymentMethod)
+      : null;
+    if (onlinePaymentMethods.has(normalizedPaymentMethod)) {
+      const dbEnabledGateway =
+        Boolean(loadedPaymentGateway?.enabled) &&
+        isGatewayConfigured(normalizedPaymentMethod, loadedPaymentGateway);
       if (
-        process.env.ENABLE_ONLINE_PAYMENTS !== "true" ||
-        !GATEWAY_METHODS.has(String(payment_method).toLowerCase())
+        !GATEWAY_METHODS.has(normalizedPaymentMethod) ||
+        (process.env.ENABLE_ONLINE_PAYMENTS !== "true" && !dbEnabledGateway)
       ) {
         return res.status(400).json({ error: "Online payments are currently disabled." });
       }
@@ -2222,6 +2239,7 @@ app.post(
           paymentSession = await createGatewayCheckoutSession({
             order: createdOrder,
             method: payment_method,
+            loadedConfig: loadedPaymentGateway,
           });
           await pool.query(
             `UPDATE payments
@@ -2579,284 +2597,32 @@ app.post(
 );
 
 // ================= PAYMENT GATEWAY SESSIONS & SIGNED WEBHOOKS =================
-async function processVerifiedGatewayPayment(client, { gateway, orderNumber, eventId, transactionRef, payload }) {
-  const evtRes = await client.query(
-    `INSERT INTO payment_webhook_events (gateway, event_id, order_number, signature_valid, payload)
-     VALUES ($1, $2, $3, TRUE, $4::jsonb)
-     ON CONFLICT (gateway, event_id) DO NOTHING
-     RETURNING id`,
-    [gateway, eventId, orderNumber, JSON.stringify(payload || {})]
-  );
-
-  if (!evtRes.rows.length) {
-    return { duplicate: true };
-  }
-
-  const orderRes = await client.query(
-    `SELECT o.*, pay.status AS payment_status, pay.method AS payment_method
-     FROM orders o
-     LEFT JOIN payments pay ON pay.order_id = o.id
-     WHERE UPPER(o.order_number) = UPPER($1)
-     FOR UPDATE OF o`,
-    [orderNumber]
-  );
-
-  if (!orderRes.rows.length) {
-    return { notFound: true };
-  }
-
-  const order = orderRes.rows[0];
-  const amountRaw =
-    payload?.amount ??
-    payload?.total_amount ??
-    payload?.data?.amount ??
-    payload?.data?.total_amount;
-  const currency = String(
-    payload?.currency ||
-      payload?.data?.currency ||
-      ""
-  ).toUpperCase();
-  if (!paymentWebhookMatchesOrder({ amount: amountRaw, currency, orderTotal: order.total_amount })) {
-    throw new AppError(400, "Webhook amount or currency does not match the order.");
-  }
-
-  if (order.status === "cancelled") {
-    await recordAuditLog(client, {
-      admin: null,
-      ip: "",
-      action: "payment.cancelled_order_webhook",
-      entityType: "order",
-      entityId: String(order.id),
-      summary: `Paid webhook received for cancelled order ${orderNumber}; requires admin review.`,
-      changes: { gateway, event_id: eventId, amount: Number(amountRaw), currency },
-    });
-    return { cancelledForAdminReview: true, orderId: order.id };
-  }
-
-  await client.query(
-    `UPDATE payments
-     SET status = 'paid',
-         gateway = $1,
-         transaction_ref = COALESCE(NULLIF($2, ''), transaction_ref),
-         webhook_verified = TRUE,
-         paid_at = COALESCE(paid_at, NOW()),
-         updated_at = NOW()
-     WHERE order_id = $3`,
-    [gateway, String(transactionRef || ""), order.id]
-  );
-
-  if (order.status === "pending") {
-    await client.query(
-      `UPDATE orders SET status = 'confirmed', updated_at = NOW() WHERE id = $1`,
-      [order.id]
-    );
-    await recordOrderStatusEvent(client, {
-      orderId: order.id,
-      status: "confirmed",
-      note: `Payment confirmed via ${gateway}`,
-      actorType: "webhook",
-    });
-  }
-
-  return { updated: true, orderId: order.id };
-}
-
-app.post(
-  "/api/payments/session",
-  orderIpLimiter,
-  validate({ body: paymentSessionBodySchema }),
-  async (req, res) => {
-    try {
-      const { order_number, email, phone } = req.validated.body;
-      const verifiedUser = await resolveAuthenticatedUser(req);
-
-      const { rows } = await pool.query(
-        `${HYDRATED_ORDERS_BASE_SQL}
-         WHERE UPPER(o.order_number) = $1
-         GROUP BY o.id, pay.id
-         LIMIT 1`,
-        [order_number]
-      );
-      if (!rows.length) {
-        return res.status(404).json({ error: "Order not found." });
-      }
-      const row = rows[0];
-      const addr = row.shipping_address || {};
-      const isOwner = verifiedUser && (verifiedUser.role === "admin" || row.user_id === verifiedUser.id);
-      const emailOk = email && String(addr.email || "").toLowerCase() === email;
-      const phoneOk = phone && normalizePhone(addr.phone || "") === normalizePhone(phone);
-
-      if (!isOwner && !emailOk && !phoneOk) {
-        return res.status(403).json({ error: "Not authorized for this order." });
-      }
-
-      if (!GATEWAY_METHODS.has(row.payment_method)) {
-        return res.status(400).json({ error: "This order does not use an online payment gateway." });
-      }
-      if (row.payment_status === "paid") {
-        return res.json({ already_paid: true, order: formatOrderRow(row) });
-      }
-
-      const session = await createGatewayCheckoutSession({
-        order: row,
-        method: row.payment_method,
-      });
-      await pool.query(
-        `UPDATE payments SET gateway = $1, gateway_session_id = $2, updated_at = NOW() WHERE order_id = $3`,
-        [session.gateway, session.sessionId, row.id]
-      );
-
-      res.json({ payment_session: session });
-    } catch (err) {
-      sendRouteError(req, res, "payment_session", err, "Failed to create payment session.");
-    }
-  }
+app.use(
+  createPaymentsRouter({
+    pool,
+    orderIpLimiter,
+    validate,
+    paymentSessionBodySchema,
+    resolveAuthenticatedUser,
+    HYDRATED_ORDERS_BASE_SQL,
+    normalizePhone,
+    GATEWAY_METHODS,
+    formatOrderRow,
+    loadIntegrationConfig,
+    createGatewayCheckoutSession,
+    verifyGatewayWebhook,
+    isGatewayConfigured,
+    getGatewayWebhookSecret,
+    computeHmacHex,
+    paymentWebhookMatchesOrder,
+    recordAuditLog,
+    recordOrderStatusEvent,
+    queueEmailNonBlocking,
+    sendOrderStatusEmail,
+    sendRouteError,
+    AppError,
+  })
 );
-
-app.post("/api/payments/webhook/:gateway", async (req, res) => {
-  const gateway = String(req.params.gateway || "").trim().toLowerCase();
-  if (!GATEWAY_METHODS.has(gateway)) {
-    return res.status(400).json({ error: "Unsupported payment gateway." });
-  }
-
-  const sigCheck = verifyGatewayWebhook({
-    gateway,
-    rawBody: req.rawBody,
-    headers: req.headers,
-    body: req.body,
-  });
-
-  if (!sigCheck.valid) {
-    return res.status(401).json({ error: sigCheck.reason || "Invalid webhook signature." });
-  }
-
-  const body = req.body || {};
-  const orderNumber = String(
-    body.order_number || body.orderNumber || body.data?.order_number || ""
-  )
-    .trim()
-    .toUpperCase();
-  const eventId = String(body.event_id || body.id || body.tracker || "").trim();
-  if (!eventId) {
-    return res.status(400).json({ error: "Webhook event id is required." });
-  }
-  const transactionRef = String(
-    body.transaction_ref || body.tracker || body.pp_TxnRefNo || eventId
-  ).trim();
-  const eventStatus = String(body.status || body.state || "paid").toLowerCase();
-
-  if (!orderNumber) {
-    return res.status(400).json({ error: "Missing order_number in webhook payload." });
-  }
-
-  if (!["paid", "completed", "success", "tracker.ended"].includes(eventStatus)) {
-    return res.json({ received: true, ignored: true });
-  }
-
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
-    const result = await processVerifiedGatewayPayment(client, {
-      gateway,
-      orderNumber,
-      eventId,
-      transactionRef,
-      payload: body,
-    });
-    await client.query("COMMIT");
-
-    if (result.updated) {
-      const refreshed = await pool.query(
-        `${HYDRATED_ORDERS_BASE_SQL} WHERE o.id = $1 GROUP BY o.id, pay.id`,
-        [result.orderId]
-      );
-      if (refreshed.rows.length) {
-        const formatted = formatOrderRow(refreshed.rows[0]);
-        queueEmailNonBlocking(() =>
-          sendOrderStatusEmail({
-            to: formatted.email,
-            order: formatted,
-            nextStatus: formatted.status,
-            note: `Payment verified via ${gateway.toUpperCase()} (${formatted.payment_reference}).`,
-          })
-        );
-      }
-    }
-
-    res.json({ received: true, ...result });
-  } catch (err) {
-    await client.query("ROLLBACK");
-    sendRouteError(req, res, "payment_webhook", err, "Webhook processing failed.");
-  } finally {
-    client.release();
-  }
-});
-
-// Dev-only sandbox webhook simulator: signs a payload server-side and invokes the webhook verifier
-app.post("/api/payments/sandbox/complete", orderIpLimiter, async (req, res) => {
-  if (
-    process.env.NODE_ENV !== "development" ||
-    process.env.ENABLE_PAYMENT_SANDBOX !== "true" ||
-    process.env.ENABLE_ONLINE_PAYMENTS !== "true"
-  ) {
-    return res.status(404).json({ error: "Not found." });
-  }
-  const gateway = String(req.body?.gateway || "").trim().toLowerCase();
-  const orderNumber = String(req.body?.order_number || "").trim().toUpperCase();
-  const sessionId = String(req.body?.session_id || "").trim();
-
-  if (!GATEWAY_METHODS.has(gateway) || !orderNumber) {
-    return res.status(400).json({ error: "Gateway and order_number are required." });
-  }
-  if (isGatewayConfigured(gateway)) {
-    return res.status(400).json({ error: "Sandbox trigger disabled when live gateway keys are set." });
-  }
-
-  const secret = getGatewayWebhookSecret(gateway);
-  const payload = {
-    event_id: `dev_${gateway}_${orderNumber}_${sessionId || "1"}`,
-    order_number: orderNumber,
-    transaction_ref: `TXN-${gateway.toUpperCase()}-${Date.now().toString().slice(-6)}`,
-    status: "paid",
-    amount: Number(req.body?.amount),
-    currency: "PKR",
-  };
-  const rawPayload = JSON.stringify(payload);
-  const sig = computeHmacHex(secret, rawPayload);
-
-  const check = verifyGatewayWebhook({
-    gateway,
-    rawBody: rawPayload,
-    headers: { "x-vibe-signature": sig },
-    body: payload,
-  });
-  if (!check.valid) {
-    return res.status(401).json({ error: "Signature verification failed." });
-  }
-
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
-    const result = await processVerifiedGatewayPayment(client, {
-      gateway,
-      orderNumber,
-      eventId: payload.event_id,
-      transactionRef: payload.transaction_ref,
-      payload,
-    });
-    await client.query("COMMIT");
-
-    if (result.notFound) {
-      return res.status(404).json({ error: "Order not found." });
-    }
-    res.json({ ok: true, webhook_verified: true, ...result });
-  } catch (err) {
-    await client.query("ROLLBACK");
-    sendRouteError(req, res, "payment_sandbox_complete", err, "Sandbox payment failed.");
-  } finally {
-    client.release();
-  }
-});
 
 // ================= CUSTOMER CANCEL, REFUND REQUESTS & INVOICE =================
 async function resolveOrderForCustomer(orderNumber, req, contact = {}) {
@@ -3909,6 +3675,25 @@ app.get(
         params
       );
       const scoresMap = await loadCustomerScoresMap(pool);
+      const confMap = new Map();
+      if (rows.length) {
+        try {
+          const orderIds = rows.map((r) => r.id);
+          const confRes = await pool.query(
+            `SELECT DISTINCT ON (order_id)
+               order_id, status, delivery_mode, customer_note, responded_at, created_at
+             FROM order_confirmations
+             WHERE order_id = ANY($1::int[])
+             ORDER BY order_id, created_at DESC, id DESC`,
+            [orderIds]
+          );
+          for (const cRow of confRes.rows) {
+            confMap.set(cRow.order_id, cRow);
+          }
+        } catch {
+          // Table may not exist yet before migration 015 runs.
+        }
+      }
       res.json({
         orders: rows.map((r) => {
           const formatted = formatOrderRow(r);
@@ -3921,6 +3706,7 @@ app.get(
             trust_score: scoreRow ? Number(scoreRow.score) : 70,
             risk_tier: scoreRow ? scoreRow.risk_tier : "neutral",
             cod_blocked: scoreRow ? Boolean(scoreRow.cod_blocked) : false,
+            latest_confirmation: confMap.get(r.id) || null,
           };
         }),
       });
@@ -5417,6 +5203,11 @@ app.put("/api/admin/integrations/:providerKey", requireAdmin, async (req, res) =
 
     const nextConfig = { ...prevConfig };
     const nextSecrets = { ...prevSecrets };
+    if (req.body?.clear_secrets === true) {
+      for (const field of spec.fields) {
+        if (field.secret) delete nextSecrets[field.key];
+      }
+    }
     for (const field of spec.fields) {
       if (field.secret) {
         if (Object.prototype.hasOwnProperty.call(bodySecrets, field.key)) {
@@ -5435,6 +5226,18 @@ app.put("/api/admin/integrations/:providerKey", requireAdmin, async (req, res) =
     const enabled =
       req.body?.enabled === undefined ? Boolean(existing?.enabled) : Boolean(req.body.enabled);
     const mode = req.body?.mode === "live" ? "live" : "simulation";
+    if (enabled && mode === "live") {
+      const missingLive = spec.fields
+        .filter((f) => !f.optional)
+        .filter((f) => (f.secret ? !nextSecrets[f.key] : !nextConfig[f.key]))
+        .map((f) => f.label);
+      if (missingLive.length > 0) {
+        return res.status(400).json({
+          error: `Live mode requires all mandatory credentials: ${missingLive.join(", ")}.`,
+          missing: missingLive,
+        });
+      }
+    }
     const encrypted = encryptSecretsObject(nextSecrets);
 
     const { rows } = await pool.query(
@@ -5503,20 +5306,48 @@ app.post(
         return res.status(404).json({ error: "Order not found." });
       }
       const order = ordRes.rows[0];
+      if (["cancelled", "delivered"].includes(order.status)) {
+        return res.status(400).json({
+          error: `Cannot send dispatch confirmation for an order that is already ${order.status}.`,
+        });
+      }
+      const addr =
+        order.shipping_address && typeof order.shipping_address === "object"
+          ? order.shipping_address
+          : {};
+      const customerName =
+        [addr.first_name, addr.last_name].filter(Boolean).join(" ").trim() || "Customer";
+      const formattedAddress = [addr.street_address, addr.city, addr.postal_code]
+        .map((p) => String(p || "").trim())
+        .filter(Boolean)
+        .join(", ");
+      const orderPayload = {
+        ...order,
+        customer_name: customerName,
+        phone: String(addr.phone || "").trim(),
+        city: String(addr.city || "").trim(),
+      };
       const token = crypto.randomBytes(24).toString("base64url");
       const baseUrl = getBaseUrl();
       const confirmUrl = `${baseUrl}/confirm-order/${token}`;
       const delivery = await sendWhatsAppOrderConfirmation(pool, {
-        order,
+        order: orderPayload,
         confirmUrl,
-        address: order.shipping_address,
+        address: formattedAddress,
       });
+
+      await pool.query(
+        `UPDATE order_confirmations
+         SET status = 'expired'
+         WHERE order_id = $1 AND status = 'pending'`,
+        [order.id]
+      );
 
       const ins = await pool.query(
         `INSERT INTO order_confirmations (
-           order_id, channel, action_token, status, message_preview, delivery_mode
-         ) VALUES ($1, 'whatsapp', $2, 'pending', $3, $4)
-         RETURNING id, order_id, channel, action_token, status, delivery_mode, message_preview, created_at`,
+           order_id, channel, action_token, status, message_preview, delivery_mode, expires_at
+         ) VALUES ($1, 'whatsapp', $2, 'pending', $3, $4, NOW() + INTERVAL '72 hours')
+         RETURNING id, order_id, channel, action_token, status, delivery_mode, message_preview, created_at, expires_at`,
         [order.id, token, delivery.messagePreview, delivery.mode]
       );
 
@@ -5541,16 +5372,21 @@ app.post(
   }
 );
 
-app.get("/api/confirmations/:token", async (req, res) => {
+app.get("/api/confirmations/:token", trackIpLimiter, async (req, res) => {
   try {
     const token = String(req.params.token || "").trim();
     if (token.length < 12 || token.length > 120) {
       return res.status(400).json({ error: "Invalid confirmation token." });
     }
     const { rows } = await pool.query(
-      `SELECT c.id, c.status, c.customer_note, c.responded_at, c.created_at,
-              o.id AS order_id, o.order_number, o.total, o.status AS order_status,
-              o.shipping_address, o.city
+      `SELECT c.id, c.status, c.customer_note, c.responded_at, c.created_at, c.expires_at,
+              o.id AS order_id,
+              o.order_number,
+              o.total_amount AS total,
+              o.status AS order_status,
+              COALESCE(o.shipping_address->>'street_address', '') AS shipping_address,
+              COALESCE(o.shipping_address->>'city', '') AS city,
+              COALESCE(NULLIF(TRIM(o.shipping_address->>'first_name'), ''), 'Customer') AS customer_name
        FROM order_confirmations c
        JOIN orders o ON o.id = c.order_id
        WHERE c.action_token = $1`,
@@ -5559,25 +5395,43 @@ app.get("/api/confirmations/:token", async (req, res) => {
     if (!rows.length) {
       return res.status(404).json({ error: "Confirmation link not found or expired." });
     }
-    res.json({ confirmation: rows[0] });
+    const conf = rows[0];
+    const isTimeExpired = Boolean(conf.expires_at && new Date(conf.expires_at) < new Date());
+    if (conf.status === "expired" || (conf.status === "pending" && isTimeExpired)) {
+      if (conf.status === "pending" && isTimeExpired) {
+        await pool.query("UPDATE order_confirmations SET status = 'expired' WHERE id = $1 AND status = 'pending'", [conf.id]);
+      }
+      return res.status(410).json({
+        error: "This confirmation link has expired. Please use the latest WhatsApp message link or contact support.",
+        status: "expired",
+      });
+    }
+    res.json({ confirmation: conf });
   } catch (err) {
     sendRouteError(req, res, "confirmation_get", err, "Could not load confirmation.");
   }
 });
 
-app.post("/api/confirmations/:token/respond", async (req, res) => {
+app.post("/api/confirmations/:token/respond", trackIpLimiter, async (req, res) => {
   const client = await pool.connect();
   try {
     const token = String(req.params.token || "").trim();
     const decision = String(req.body?.decision || "").trim().toLowerCase();
     const note = String(req.body?.note || "").trim().slice(0, 500);
-    if (!["confirm", "cancel"].includes(decision)) {
-      return res.status(400).json({ error: "Decision must be confirm or cancel." });
+    if (!["confirm", "cancel", "keep", "update_address"].includes(decision)) {
+      return res.status(400).json({ error: "Decision must be confirm, cancel, keep, or update_address." });
     }
 
     await client.query("BEGIN");
     const cRes = await client.query(
-      `SELECT c.*, o.id AS ord_id, o.order_number, o.status AS ord_status, o.customer_name
+      `SELECT c.*,
+              o.id AS ord_id,
+              o.order_number,
+              o.status AS ord_status,
+              o.stock_restored AS ord_stock_restored,
+              o.user_id AS ord_user_id,
+              o.shipping_address AS ord_shipping_address,
+              COALESCE(NULLIF(TRIM(CONCAT(o.shipping_address->>'first_name', ' ', o.shipping_address->>'last_name')), ''), 'Customer') AS customer_name
        FROM order_confirmations c
        JOIN orders o ON o.id = c.order_id
        WHERE c.action_token = $1
@@ -5589,12 +5443,136 @@ app.post("/api/confirmations/:token/respond", async (req, res) => {
       return res.status(404).json({ error: "Confirmation link not found." });
     }
     const conf = cRes.rows[0];
-    if (conf.status !== "pending") {
+    const isTimeExpired = Boolean(conf.expires_at && new Date(conf.expires_at) < new Date());
+    if (conf.status === "expired" || (conf.status === "pending" && isTimeExpired)) {
+      if (conf.status === "pending" && isTimeExpired) {
+        await client.query("UPDATE order_confirmations SET status = 'expired' WHERE id = $1", [conf.id]);
+        await client.query("COMMIT");
+      } else {
+        await client.query("ROLLBACK");
+      }
+      return res.status(410).json({
+        error: "This confirmation link has expired. Please use the latest WhatsApp message link or contact support.",
+        status: "expired",
+        order_status: conf.ord_status,
+      });
+    }
+    if (decision === "update_address") {
+      if (conf.status !== "pending") {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          error: "Address can only be updated while this confirmation link is still pending.",
+          status: conf.status,
+          order_status: conf.ord_status,
+        });
+      }
+      if (["shipped", "delivered", "cancelled"].includes(conf.ord_status)) {
+        await client.query("COMMIT");
+        return res.json({
+          status: conf.status,
+          order_status: conf.ord_status,
+          already_dispatched: ["shipped", "delivered"].includes(conf.ord_status),
+          message:
+            conf.ord_status === "cancelled"
+              ? `Order ${conf.order_number} is already cancelled.`
+              : `Your order ${conf.order_number} is already ${conf.ord_status}, so the delivery address can no longer be changed.`,
+        });
+      }
+      const newAddress = String(req.body?.address || "").trim().slice(0, 300);
+      if (newAddress.length < 6 || !/[a-z]/i.test(newAddress) || /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(newAddress)) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({
+          error: "Please enter a valid delivery address (at least 6 characters, with area words, no email).",
+        });
+      }
+      await client.query(
+        `UPDATE orders
+         SET shipping_address = jsonb_set(COALESCE(shipping_address, '{}'::jsonb), '{street_address}', to_jsonb($2::text), true),
+             updated_at = NOW()
+         WHERE id = $1`,
+        [conf.ord_id, newAddress]
+      );
+      await recordOrderStatusEvent(client, {
+        orderId: conf.ord_id,
+        status: conf.ord_status,
+        note: `Customer updated delivery address via WhatsApp link: ${newAddress}`,
+        actorType: "customer",
+        actorId: null,
+      });
+      const adminsRes = await client.query("SELECT id FROM users WHERE role = 'admin'");
+      for (const adm of adminsRes.rows) {
+        await client.query(
+          `INSERT INTO notifications (
+             user_id, type, title, body, link_url, entity_type, entity_id
+           ) VALUES ($1, 'push', $2, $3, '/admin', 'order', $4)`,
+          [
+            adm.id,
+            `Address Updated: ${conf.order_number}`,
+            `Customer updated delivery address for ${conf.order_number} to: ${newAddress}`,
+            String(conf.ord_id),
+          ]
+        );
+      }
+      invalidateNotifCache();
+      await client.query("COMMIT");
+      return res.json({
+        status: conf.status,
+        order_status: conf.ord_status,
+        shipping_address: newAddress,
+        address_updated: true,
+      });
+    }
+
+    if (decision === "keep") {
+      const keepStatus = conf.status === "pending" ? "confirmed" : conf.status;
+      await client.query(
+        `UPDATE order_confirmations
+         SET status = $2, customer_note = CASE WHEN $3 <> '' THEN $3 ELSE customer_note END, responded_at = NOW()
+         WHERE id = $1`,
+        [conf.id, keepStatus, note]
+      );
+      await client.query("COMMIT");
+      return res.json({
+        status: keepStatus,
+        order_status: conf.ord_status,
+        kept: true,
+      });
+    }
+
+    if (conf.status !== "pending" && !(conf.status === "confirmed" && decision === "cancel")) {
       await client.query("COMMIT");
       return res.json({
         status: conf.status,
         order_status: conf.ord_status,
         already_responded: true,
+      });
+    }
+
+    if (decision === "cancel" && ["shipped", "delivered"].includes(conf.ord_status)) {
+      const adminsRes = await client.query("SELECT id FROM users WHERE role = 'admin'");
+      for (const adm of adminsRes.rows) {
+        await client.query(
+          `INSERT INTO notifications (
+             user_id, type, title, body, link_url, entity_type, entity_id
+           ) VALUES ($1, 'push', $2, $3, '/admin', 'order', $4)`,
+          [
+            adm.id,
+            `Cancel Request (Already ${conf.ord_status}): ${conf.order_number}`,
+            `Customer tried to cancel ${conf.order_number} after it was already ${conf.ord_status}${note ? ` — ${note}` : ""}.`,
+            String(conf.ord_id),
+          ]
+        );
+      }
+      invalidateNotifCache();
+      await client.query("COMMIT");
+      return res.json({
+        status: conf.status,
+        order_status: conf.ord_status,
+        already_dispatched: true,
+        message:
+          conf.ord_status === "delivered"
+            ? `Your order ${conf.order_number} has already been delivered.`
+            : `Your order ${conf.order_number} is already dispatched and on its way to you.`,
       });
     }
 
@@ -5607,22 +5585,57 @@ app.post("/api/confirmations/:token/respond", async (req, res) => {
     );
 
     let nextOrderStatus = conf.ord_status;
-    if (decision === "cancel" && !["delivered", "cancelled"].includes(conf.ord_status)) {
-      nextOrderStatus = "cancelled";
+    let stockRestoredNow = false;
+    if (decision === "confirm" && conf.ord_status === "pending") {
+      nextOrderStatus = "confirmed";
       await client.query(
-        "UPDATE orders SET status = 'cancelled', updated_at = NOW() WHERE id = $1",
+        "UPDATE orders SET status = 'confirmed', updated_at = NOW() WHERE id = $1",
         [conf.ord_id]
       );
       await recordOrderStatusEvent(client, {
         orderId: conf.ord_id,
-        fromStatus: conf.ord_status,
-        toStatus: "cancelled",
+        status: "confirmed",
+        note: note
+          ? `Customer confirmed dispatch via confirmation link: ${note}`
+          : "Customer confirmed dispatch via confirmation link.",
+        actorType: "customer",
+        actorId: null,
+      });
+    } else if (decision === "cancel" && ["pending", "confirmed", "processing"].includes(conf.ord_status)) {
+      nextOrderStatus = "cancelled";
+      if (!conf.ord_stock_restored) {
+        await restoreOrderStockOnce(client, conf.ord_id, Boolean(conf.ord_stock_restored));
+      }
+      await client.query(
+        `UPDATE orders
+         SET status = 'cancelled',
+             stock_restored = TRUE,
+             cancel_reason = $2,
+             cancelled_at = NOW(),
+             updated_at = NOW()
+         WHERE id = $1`,
+        [
+          conf.ord_id,
+          note
+            ? `Customer cancelled dispatch via WhatsApp link: ${note}`
+            : "Customer cancelled dispatch via WhatsApp link.",
+        ]
+      );
+      await recordOrderStatusEvent(client, {
+        orderId: conf.ord_id,
+        status: "cancelled",
         note: note
           ? `Customer cancelled dispatch via confirmation link: ${note}`
           : "Customer cancelled dispatch via confirmation link.",
+        actorType: "customer",
         actorId: null,
-        actorName: conf.customer_name || "Customer",
       });
+      await recalculateCustomerScore(client, {
+        userId: conf.ord_user_id || null,
+        email: conf.ord_shipping_address?.email || "",
+        phone: conf.ord_shipping_address?.phone || "",
+      });
+      stockRestoredNow = true;
 
       // Notify every admin user immediately inside the notification bell!
       const adminsRes = await client.query("SELECT id FROM users WHERE role = 'admin'");
@@ -5643,6 +5656,7 @@ app.post("/api/confirmations/:token/respond", async (req, res) => {
     }
 
     await client.query("COMMIT");
+    if (stockRestoredNow) invalidateCatalogCache();
     res.json({
       status: nextConfStatus,
       order_status: nextOrderStatus,
@@ -5654,6 +5668,174 @@ app.post("/api/confirmations/:token/respond", async (req, res) => {
     client.release();
   }
 });
+
+// ================= META WHATSAPP CLOUD API WEBHOOK =================
+app.get("/api/webhooks/whatsapp", async (req, res) => {
+  try {
+    const mode = String(req.query["hub.mode"] || "");
+    const verifyToken = String(req.query["hub.verify_token"] || "");
+    const challenge = String(req.query["hub.challenge"] || "");
+    const loaded = await loadIntegrationConfig(pool, "meta_whatsapp");
+    if (mode === "subscribe" && verifyWhatsAppWebhookToken(loaded, verifyToken)) {
+      return res.status(200).send(challenge);
+    }
+    return res.status(403).json({ error: "Webhook verification failed." });
+  } catch (err) {
+    sendRouteError(req, res, "whatsapp_webhook_verify", err, "Could not verify WhatsApp webhook.");
+  }
+});
+
+app.post("/api/webhooks/whatsapp", async (req, res) => {
+  try {
+    const loadedWa = await loadIntegrationConfig(pool, "meta_whatsapp");
+    const sigCheck = verifyWhatsAppWebhookSignature(
+      loadedWa,
+      req.rawBody,
+      req.headers["x-hub-signature-256"]
+    );
+    if (sigCheck.configured && !sigCheck.valid) {
+      return res.status(401).json({ error: sigCheck.reason || "Invalid webhook signature." });
+    }
+    if (!sigCheck.configured && loadedWa?.mode === "live" && process.env.NODE_ENV === "production") {
+      return res.status(401).json({ error: "Meta App Secret is required in live production mode." });
+    }
+    const entries = Array.isArray(req.body?.entry) ? req.body.entry : [];
+    for (const entry of entries) {
+      const changes = Array.isArray(entry?.changes) ? entry.changes : [];
+      for (const change of changes) {
+        const messages = Array.isArray(change?.value?.messages) ? change.value.messages : [];
+        for (const msg of messages) {
+          const fromPhone = String(msg?.from || "").replace(/[^\d]/g, "");
+          const textBody = String(
+            msg?.text?.body ||
+              msg?.button?.text ||
+              msg?.interactive?.button_reply?.title ||
+              msg?.interactive?.button_reply?.id ||
+              msg?.interactive?.list_reply?.title ||
+              msg?.interactive?.list_reply?.id ||
+              ""
+          ).trim();
+          if (!fromPhone || !textBody) continue;
+          const intent = detectCustomerReplyIntent(textBody);
+
+          const last10 = fromPhone.slice(-10);
+          if (last10.length < 10) continue;
+
+          const ordRes = await pool.query(
+            `SELECT id, order_number, status, courier_name, tracking_number
+             FROM orders
+             WHERE RIGHT(REGEXP_REPLACE(COALESCE(shipping_address->>'phone', ''), '[^0-9]', '', 'g'), 10) = $1
+             ORDER BY created_at DESC, id DESC
+             LIMIT 1`,
+            [last10]
+          );
+          if (!ordRes.rows.length) continue;
+
+          const ord = ordRes.rows[0];
+          let confirmUrl = "";
+          if ((intent === "cancel" || intent === "address_change" || intent === "unknown") && ["pending", "confirmed", "processing"].includes(ord.status)) {
+            const token = crypto.randomBytes(24).toString("base64url");
+            const qParam = intent === "address_change" ? "address" : intent === "cancel" ? "cancel" : "concern";
+            confirmUrl = `${getBaseUrl()}/confirm-order/${token}?intent=${qParam}`;
+            await pool.query(
+              `UPDATE order_confirmations SET status = 'expired' WHERE order_id = $1 AND status = 'pending'`,
+              [ord.id]
+            );
+            await pool.query(
+              `INSERT INTO order_confirmations (
+                 order_id, channel, action_token, status, message_preview, delivery_mode
+               ) VALUES ($1, 'whatsapp', $2, 'pending', $3, 'live')`,
+              [ord.id, token, `Customer message (${intent}): ${textBody.slice(0, 200)}`]
+            );
+          } else if ((intent === "phone_change" || intent === "reschedule") && !["delivered", "cancelled"].includes(ord.status)) {
+            const adminsRes = await pool.query("SELECT id FROM users WHERE role = 'admin'");
+            const titleLabel = intent === "phone_change" ? "Phone Change Request" : "Delivery Reschedule Request";
+            for (const adm of adminsRes.rows) {
+              await pool.query(
+                `INSERT INTO notifications (
+                   user_id, type, title, body, link_url, entity_type, entity_id
+                 ) VALUES ($1, 'push', $2, $3, '/admin', 'order', $4)`,
+                [
+                  adm.id,
+                  `${titleLabel}: ${ord.order_number}`,
+                  `Customer message: "${textBody.slice(0, 220)}"`,
+                  String(ord.id),
+                ]
+              );
+            }
+            invalidateNotifCache();
+          } else if (intent === "confirm" && ord.status === "pending") {
+            await pool.query("UPDATE orders SET status = 'confirmed', updated_at = NOW() WHERE id = $1", [ord.id]);
+            await pool.query(
+              `UPDATE order_confirmations
+               SET status = 'confirmed', responded_at = NOW()
+               WHERE order_id = $1 AND status = 'pending'`,
+              [ord.id]
+            );
+            await recordOrderStatusEvent(pool, {
+              orderId: ord.id,
+              status: "confirmed",
+              note: `Customer confirmed order via WhatsApp reply: ${textBody.slice(0, 120)}`,
+              actorType: "customer",
+              actorId: null,
+            });
+          }
+
+          const reply = buildCustomerReply({
+            intent,
+            orderNumber: ord.order_number,
+            orderStatus: intent === "confirm" && ord.status === "pending" ? "confirmed" : ord.status,
+            confirmUrl,
+            courierName: ord.courier_name || "",
+            trackingNumber: ord.tracking_number || "",
+          });
+          if (reply.message) {
+            await sendWhatsAppTextReply(pool, { phone: fromPhone, message: reply.message });
+          }
+        }
+      }
+    }
+    res.status(200).json({ received: true });
+  } catch (err) {
+    console.error("[whatsapp_webhook_message]", err?.message || err);
+    res.status(200).json({ received: true });
+  }
+});
+
+app.post(
+  "/api/admin/orders/:id/simulate-reply",
+  requireAdmin,
+  validate({ params: idParamSchema }),
+  async (req, res) => {
+    try {
+      const { id } = req.validated.params;
+      const text = String(req.body?.message || "").trim();
+      if (!text) return res.status(400).json({ error: "Message text is required." });
+      const ordRes = await pool.query(
+        "SELECT id, order_number, status, courier_name, tracking_number FROM orders WHERE id = $1",
+        [id]
+      );
+      if (!ordRes.rows.length) return res.status(404).json({ error: "Order not found." });
+      const ord = ordRes.rows[0];
+      const classification = classifyCustomerMessage(text);
+      const reply = buildCustomerReply({
+        intent: classification.intent,
+        orderNumber: ord.order_number,
+        orderStatus: ord.status,
+        courierName: ord.courier_name || "",
+        trackingNumber: ord.tracking_number || "",
+      });
+      res.json({
+        intent: classification.intent,
+        classification,
+        order_status: ord.status,
+        reply,
+      });
+    } catch (err) {
+      sendRouteError(req, res, "order_simulate_reply", err, "Could not simulate reply.");
+    }
+  }
+);
 
 // ================= CENTRALIZED NOTIFICATIONS (Q&A REPLIES + ADMIN PUSH) =================
 const NOTIF_CACHE_TTL_MS = 15_000;
@@ -5875,7 +6057,9 @@ app.get("/api/catalog/feed.json", async (req, res) => {
       pool.query(
         `SELECT p.id, p.sku, p.name, p.description, p.price, p.compare_at_price, p.stock,
                 p.status, p.attributes, p.meta_title, p.meta_description, p.meta_keywords,
-                p.updated_at, c.name AS category_name
+                p.updated_at, c.name AS category_name,
+                (SELECT pi.url FROM product_images pi WHERE pi.product_id = p.id ORDER BY pi.sort_order ASC, pi.id ASC LIMIT 1) AS primary_image_url,
+                (SELECT COALESCE(json_agg(pi.url ORDER BY pi.sort_order ASC, pi.id ASC), '[]'::json) FROM product_images pi WHERE pi.product_id = p.id) AS gallery_images
          FROM products p
          JOIN categories c ON c.id = p.category_id
          WHERE p.status = 'active'
@@ -5900,7 +6084,9 @@ app.get("/api/catalog/feed.json", async (req, res) => {
         category: p.category_name,
         brand: "Vibe It",
         url,
-        image_url: attrs.image_url || "",
+        image_url: resolveAbsoluteImageUrl(p.primary_image_url || attrs.image_url, baseUrl),
+        additional_images: (Array.isArray(p.gallery_images) ? p.gallery_images.slice(1) : []).map((u) => resolveAbsoluteImageUrl(u, baseUrl)).filter(Boolean),
+        google_product_category: mapGoogleProductCategory(p.category_name),
         price: Number(p.price),
         compare_at_price: p.compare_at_price ? Number(p.compare_at_price) : null,
         currency: "PKR",
@@ -5954,7 +6140,9 @@ app.get("/api/catalog/feed.csv", async (req, res) => {
 
     const { rows } = await pool.query(
       `SELECT p.id, p.sku, p.name, p.description, p.price, p.stock,
-              p.attributes, p.meta_title, p.meta_description, c.name AS category_name
+              p.attributes, p.meta_title, p.meta_description, c.name AS category_name,
+              (SELECT pi.url FROM product_images pi WHERE pi.product_id = p.id ORDER BY pi.sort_order ASC, pi.id ASC LIMIT 1) AS primary_image_url,
+              (SELECT COALESCE(json_agg(pi.url ORDER BY pi.sort_order ASC, pi.id ASC), '[]'::json) FROM product_images pi WHERE pi.product_id = p.id) AS gallery_images
        FROM products p
        JOIN categories c ON c.id = p.category_id
        WHERE p.status = 'active'
@@ -5967,6 +6155,7 @@ app.get("/api/catalog/feed.csv", async (req, res) => {
       "description",
       "link",
       "image_link",
+      "additional_image_link",
       "availability",
       "price",
       "brand",
@@ -5979,19 +6168,25 @@ app.get("/api/catalog/feed.csv", async (req, res) => {
     for (const p of rows) {
       const attrs = p.attributes && typeof p.attributes === "object" ? p.attributes : {};
       const slug = seoSlugify(p.name) || "product";
+      const primaryImg = resolveAbsoluteImageUrl(p.primary_image_url || attrs.image_url, baseUrl);
+      const extraImgs = (Array.isArray(p.gallery_images) ? p.gallery_images.slice(1, 10) : [])
+        .map((u) => resolveAbsoluteImageUrl(u, baseUrl))
+        .filter(Boolean)
+        .join(",");
       const row = [
         p.id,
         p.meta_title || p.name,
         p.meta_description || stripHtmlText(p.description, 320),
         `${baseUrl}/product/${slug}-${p.id}`,
-        attrs.image_url || "",
+        primaryImg,
+        extraImgs,
         Number(p.stock) > 0 ? "in_stock" : "out_of_stock",
         `${Number(p.price)} PKR`,
         "Vibe It",
         "new",
         p.category_name,
         p.sku,
-        p.category_name,
+        mapGoogleProductCategory(p.category_name),
       ];
       lines.push(row.map(csvEscape).join(","));
     }
@@ -6010,153 +6205,26 @@ app.use("/api", (req, res) => {
   });
 });
 
-app.get("/robots.txt", (_req, res) => {
-  const baseUrl = getBaseUrl();
-  res.type("text/plain").send(
-    [
-      "User-agent: *",
-      "Allow: /",
-      "Disallow: /admin",
-      "Disallow: /account",
-      "Disallow: /checkout",
-      "Disallow: /invoice/",
-      "",
-      "# AI Search & Shopping Crawlers",
-      "User-agent: GPTBot",
-      "Allow: /",
-      "User-agent: OAI-SearchBot",
-      "Allow: /",
-      "User-agent: ChatGPT-User",
-      "Allow: /",
-      "User-agent: ClaudeBot",
-      "Allow: /",
-      "User-agent: anthropic-ai",
-      "Allow: /",
-      "User-agent: Google-Extended",
-      "Allow: /",
-      "User-agent: PerplexityBot",
-      "Allow: /",
-      "",
-      `Sitemap: ${baseUrl}/sitemap.xml`,
-      `# LLMs: ${baseUrl}/llms.txt`,
-      `# Catalog JSON: ${baseUrl}/api/catalog/feed.json`,
-      `# Catalog CSV: ${baseUrl}/api/catalog/feed.csv`,
-      "",
-    ].join("\n")
-  );
-});
-
-app.get("/llms.txt", async (_req, res) => {
-  const baseUrl = getBaseUrl();
-  try {
-    const cached = getCachedEndpoint("llms_txt");
-    if (cached) return res.type("text/plain; charset=utf-8").send(cached);
-
-    const [{ rows: catRows }, { rows: prodRows }, buckets] = await Promise.all([
-      pool.query("SELECT name FROM categories ORDER BY id ASC"),
-      pool.query(
-        `SELECT p.id, p.name, p.sku, p.price, p.stock, p.meta_description, p.description, c.name AS category_name
-         FROM products p
-         JOIN categories c ON c.id = p.category_id
-         WHERE p.status = 'active'
-         ORDER BY p.id ASC`
-      ),
-      loadHydratedBuckets(pool, { onlyActive: true }),
-    ]);
-
-    const lines = [
-      "# Vibe It",
-      "> Pakistan's single-seller lifestyle, desk, travel, and everyday essentials store. All prices in PKR.",
-      "",
-      "## Discovery & Catalog Feeds",
-      `- Sitemap: ${baseUrl}/sitemap.xml`,
-      `- JSON Product Catalog: ${baseUrl}/api/catalog/feed.json`,
-      `- CSV Product Catalog (Merchant Center): ${baseUrl}/api/catalog/feed.csv`,
-      "",
-      "## Categories",
-      ...catRows.map((c) => `- ${c.name}`),
-      "",
-      "## Active Products",
-      ...prodRows.map((p) => {
-        const slug = seoSlugify(p.name) || "product";
-        const desc = p.meta_description || stripHtmlText(p.description, 160);
-        const avail = Number(p.stock) > 0 ? "In Stock" : "Out of Stock";
-        return `- [${p.name}](${baseUrl}/product/${slug}-${p.id}) — Rs. ${Number(p.price).toLocaleString("en-US")} PKR (${avail}, SKU: ${p.sku}, Category: ${p.category_name})${desc ? `: ${desc}` : ""}`;
-      }),
-    ];
-
-    if (buckets.length) {
-      lines.push("", "## Value Buckets (Discounted Bundles)");
-      for (const b of buckets) {
-        lines.push(
-          `- ${b.name} — Rs. ${Number(b.bundle_price).toLocaleString("en-US")} PKR (Save Rs. ${Number(b.savings).toLocaleString("en-US")} vs Rs. ${Number(b.original_total).toLocaleString("en-US")})`
-        );
-      }
-    }
-
-    const body = lines.join("\n") + "\n";
-    setCachedEndpoint("llms_txt", body);
-    res.type("text/plain; charset=utf-8").send(body);
-  } catch (err) {
-    logServerError(_req, "llms_txt", err);
-    res.status(500).send("Could not generate llms.txt.");
-  }
-});
-
-app.get("/sitemap.xml", async (_req, res) => {
-  const baseUrl = String(process.env.APP_BASE_URL || `http://localhost:${PORT}`).replace(/\/$/, "");
-  const staticPaths = ["/", "/shop", "/track", "/privacy", "/terms", "/returns", "/cookies"];
-  try {
-    const cached = getCachedEndpoint("sitemap_xml");
-    if (cached) return res.type("application/xml").send(cached);
-    const { rows } = await pool.query(
-      `SELECT p.id, p.name, p.updated_at
-       FROM products p
-       WHERE p.status = 'active'
-       ORDER BY p.id`
-    );
-    const slugify = (value) =>
-      String(value)
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-|-$/g, "");
-    const escapeXml = (value) =>
-      String(value)
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;");
-    const urls = staticPaths.map(
-      (route) => `<url><loc>${escapeXml(`${baseUrl}${route}`)}</loc></url>`
-    );
-    for (const product of rows) {
-      const slug = slugify(product.name) || "product";
-      urls.push(
-        `<url><loc>${escapeXml(`${baseUrl}/product/${slug}-${product.id}`)}</loc>${
-          product.updated_at
-            ? `<lastmod>${new Date(product.updated_at).toISOString()}</lastmod>`
-            : ""
-        }</url>`
-      );
-    }
-    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls.join("")}</urlset>\n`;
-    setCachedEndpoint("sitemap_xml", xml);
-    res.type("application/xml").send(xml);
-  } catch (err) {
-    logServerError(_req, "sitemap", err);
-    res.status(500).send("Could not generate sitemap.");
-  }
-});
+app.use(
+  createSeoRouter({
+    pool,
+    distDir: DIST_DIR,
+    getBaseUrl,
+    getCachedEndpoint,
+    setCachedEndpoint,
+    loadHydratedBuckets,
+    logServerError,
+  })
+);
 
 if (fs.existsSync(path.join(DIST_DIR, "index.html"))) {
-  app.use(express.static(DIST_DIR));
-  app.get("/{*splat}", (req, res, next) => {
-    if (req.path.startsWith("/api")) return next();
-    res.sendFile(path.join(DIST_DIR, "index.html"));
-  });
+  app.use(express.static(DIST_DIR, { index: false }));
+  app.get("/{*splat}", createSpaSeoHandler({ pool, distDir: DIST_DIR, getBaseUrl, logServerError }));
 }
 
 app.use(globalErrorHandler);
 
+validateIntegrationsEnv();
 await initDatabase();
 app.listen(PORT, "0.0.0.0", () => {
   console.log(`Vibe It PostgreSQL API server running on http://0.0.0.0:${PORT}`);

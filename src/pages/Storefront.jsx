@@ -1,4 +1,4 @@
-import { ADDRESS_PATTERN_HINT, validateAddressPattern } from "../constants/addressPattern";
+import { ADDRESS_PATTERN_HINT, validateAddressPattern, validatePakistanPostalCode } from "../constants/addressPattern";
 import { PAKISTAN_CITIES } from "../constants/pakistanCities";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams , useLocation } from "react-router-dom";
@@ -22,12 +22,22 @@ import {
   ShoppingBag,
 } from "lucide-react";
 
+const SCHEMA_ORG = ["https:", "", "schema.org"].join("/");
+
+export function categorySlug(name) {
+  return String(name || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+}
+
+export function categoryPath(name) {
+  const slug = categorySlug(name);
+  return slug ? `/category/${slug}` : "/shop";
+}
+
 export function productPath(product) {
-  const slug =
-    String(product?.name || "product")
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-|-$/g, "") || "product";
+  const slug = categorySlug(product?.name || "product") || "product";
   return `/product/${slug}-${product.id}`;
 }
 import { useStore } from "../context/StoreContext";
@@ -437,8 +447,42 @@ export function Home() {
     return { cat, ...meta, sample, count };
   });
 
+  const homeOrigin = typeof window !== "undefined" ? window.location.origin : "";
+
   return (
     <main>
+      <Seo
+        title="Vibe It — Everyday Things. Extraordinary Vibes. | Online Shopping Pakistan"
+        description="Shop curated everyday essentials, tech gadgets, desk & travel organizers, home decor, and gift ideas across Pakistan with fast Cash on Delivery."
+        canonical={homeOrigin ? `${homeOrigin}/` : "/"}
+        jsonLd={{
+          "@context": SCHEMA_ORG,
+          "@graph": [
+            {
+              "@type": "Organization",
+              "@id": `${homeOrigin}/#organization`,
+              name: "Vibe It",
+              url: homeOrigin || "/",
+              logo: `${homeOrigin}/brand/logo-gradient-square.png`,
+              areaServed: { "@type": "Country", name: "Pakistan" },
+              hasMerchantReturnPolicy: {
+                "@type": "MerchantReturnPolicy",
+                applicableCountry: "PK",
+                returnPolicyCategory: `${SCHEMA_ORG}/MerchantReturnFiniteReturnWindow`,
+                merchantReturnDays: 2,
+                returnMethod: `${SCHEMA_ORG}/ReturnByMail`,
+              },
+            },
+            {
+              "@type": "WebSite",
+              "@id": `${homeOrigin}/#website`,
+              name: "Vibe It",
+              url: homeOrigin || "/",
+              publisher: { "@id": `${homeOrigin}/#organization` },
+            },
+          ],
+        }}
+      />
       {/* Full-bleed Modern Hero (transparent floating header overlays top) */}
       <section className="hero-canvas relative flex min-h-[88vh] w-full flex-col justify-between overflow-hidden rounded-b-[28px] px-5 pb-8 pt-24 text-white sm:px-8 sm:pb-10 lg:min-h-[86vh] lg:px-10">
         <div className="pointer-events-none absolute -left-24 top-1/4 h-72 w-72 rounded-full bg-fuchsia-400/20 blur-3xl" />
@@ -687,7 +731,7 @@ export function Home() {
               return (
                 <Link
                   key={cat}
-                  to={`/shop?category=${encodeURIComponent(cat)}`}
+                  to={categoryPath(cat)}
                   className="shrink-0 snap-start whitespace-nowrap rounded-full border border-[#e8e1ee] bg-white px-4 py-2 text-xs font-bold text-ink transition hover:border-vibe hover:text-vibe"
                 >
                   {cat}
@@ -777,7 +821,7 @@ export function Home() {
         >
           {topCategories.map(({ cat, title, sub, emoji, bg, sample, count }) => (
             <Link
-              to={`/shop?category=${encodeURIComponent(cat)}`}
+              to={categoryPath(cat)}
               key={cat}
               className={`group ${bg} flex aspect-square w-[220px] shrink-0 snap-start flex-col justify-between overflow-hidden rounded-3xl p-5 transition hover:shadow-md sm:w-[250px] sm:p-6 lg:w-[270px]`}
             >
@@ -1050,8 +1094,9 @@ export function Home() {
 
 export function Shop() {
   const { products } = useStore();
-  const [params, setParams] = useSearchParams();
-  const selected = params.get("category") || "All products";
+  const { slug: routeCategorySlug } = useParams();
+  const navigate = useNavigate();
+  const [params] = useSearchParams();
   const urlSearch = (params.get("search") || "").trim();
   const urlSort = params.get("sort") || "featured";
   const [items, setItems] = useState([]);
@@ -1091,11 +1136,22 @@ export function Shop() {
     ]),
   ];
 
+  const matchedSlugCategory = routeCategorySlug
+    ? allCategories.find((c) => c !== "All products" && categorySlug(c) === routeCategorySlug.toLowerCase()) ||
+      routeCategorySlug
+        .split("-")
+        .filter(Boolean)
+        .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+        .join(" ")
+    : null;
+  const selected = matchedSlugCategory || params.get("category") || "All products";
+
   const selectCategory = (c) => {
     const next = new URLSearchParams(params);
-    if (c === "All products") next.delete("category");
-    else next.set("category", c);
-    setParams(next);
+    next.delete("category");
+    const qs = next.toString();
+    const target = c === "All products" ? "/shop" : categoryPath(c);
+    navigate(qs ? `${target}?${qs}` : target);
   };
 
   const buildUrl = (pageNum) => {
@@ -1143,10 +1199,70 @@ export function Shop() {
   };
 
   const list = items;
+  const shopOrigin = typeof window !== "undefined" ? window.location.origin : "";
+  const isCategoryPage = selected !== "All products";
+  const shopCanonical = isCategoryPage
+    ? `${shopOrigin}${categoryPath(selected)}`
+    : `${shopOrigin}/shop`;
 
   return (
     <>
+      <Seo
+        title={
+          isCategoryPage
+            ? `${selected} in Pakistan — Buy Online | Vibe It`
+            : "Shop All Products — Vibe It Pakistan"
+        }
+        description={
+          isCategoryPage
+            ? `Shop ${selected} online in Pakistan at Vibe It. Quality-checked picks, PKR prices, and fast nationwide Cash on Delivery.`
+            : "Browse all curated everyday essentials, tech gadgets, home decor, and travel accessories in Pakistan with Cash on Delivery."
+        }
+        canonical={shopCanonical}
+        jsonLd={{
+          "@context": SCHEMA_ORG,
+          "@graph": [
+            {
+              "@type": "CollectionPage",
+              name: isCategoryPage ? `${selected} — Vibe It Pakistan` : "Shop All Products — Vibe It",
+              url: shopCanonical,
+              mainEntity: {
+                "@type": "ItemList",
+                numberOfItems: list.length,
+                itemListElement: list.slice(0, 24).map((p, idx) => ({
+                  "@type": "ListItem",
+                  position: idx + 1,
+                  name: p.name,
+                  url: `${shopOrigin}${productPath(p)}`,
+                })),
+              },
+            },
+            {
+              "@type": "BreadcrumbList",
+              itemListElement: [
+                { "@type": "ListItem", position: 1, name: "Home", item: `${shopOrigin}/` },
+                ...(isCategoryPage
+                  ? [
+                      { "@type": "ListItem", position: 2, name: "Shop", item: `${shopOrigin}/shop` },
+                      { "@type": "ListItem", position: 3, name: selected, item: shopCanonical },
+                    ]
+                  : [{ "@type": "ListItem", position: 2, name: "Shop", item: shopCanonical }]),
+              ],
+            },
+          ],
+        }}
+      />
       <main className="mx-auto max-w-[1320px] px-4 py-10 sm:px-6 sm:py-12">
+        <div className="mb-5">
+          <h1 className="font-display text-2xl font-extrabold tracking-tight text-ink sm:text-3xl">
+            {isCategoryPage ? selected : "Shop All Products"}
+          </h1>
+          <p className="mt-1 text-sm text-[#6f6778]">
+            {isCategoryPage
+              ? `Explore curated ${selected} picks across Pakistan with Cash on Delivery and a 2-day (48-hour) return window.`
+              : "Curated everyday essentials, tech gadgets, home decor & gift ideas delivered nationwide in PKR."}
+          </p>
+        </div>
         <div className="mb-6 w-full">
           <ScrollRail
             fadeFrom="from-white"
@@ -1461,33 +1577,73 @@ export function ProductDetail() {
         image={p.image_url}
         type="product"
         jsonLd={{
-          "@context": "https://schema.org",
-          "@type": "Product",
-          name: p.name,
-          description:
-            p.meta_description ||
-            String(p.description || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 320),
-          url: canonicalUrl,
-          image: p.image_url ? [p.image_url] : [],
-          sku: p.sku,
-          category: p.category,
-          brand: { "@type": "Brand", name: "Vibe It" },
-          offers: {
-            "@type": "Offer",
-            url: canonicalUrl,
-            priceCurrency: "PKR",
-            price: p.price,
-            availability: p.stock > 0 ? "https://schema.org/InStock" : "https://schema.org/OutOfStock",
-          },
-          ...(Number(p.reviews_count || 0) > 0
-            ? {
-                aggregateRating: {
-                  "@type": "AggregateRating",
-                  ratingValue: Number(p.rating || 5),
-                  reviewCount: Number(p.reviews_count),
+          "@context": SCHEMA_ORG,
+          "@graph": [
+            {
+              "@type": "Product",
+              "@id": `${canonicalUrl}#product`,
+              name: p.name,
+              description:
+                p.meta_description ||
+                String(p.description || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 320),
+              url: canonicalUrl,
+              image: (Array.isArray(p.images) && p.images.length
+                ? p.images.map((img) => img?.url).filter(Boolean)
+                : p.image_url
+                ? [p.image_url]
+                : []
+              ).map((u) =>
+                /^https?:\/\//i.test(u) || typeof window === "undefined"
+                  ? u
+                  : `${window.location.origin}${u.startsWith("/") ? "" : "/"}${u}`
+              ),
+              sku: p.sku,
+              category: p.category,
+              brand: { "@type": "Brand", name: "Vibe It" },
+              offers: {
+                "@type": "Offer",
+                url: canonicalUrl,
+                priceCurrency: "PKR",
+                price: String(Number(p.price || 0)),
+                itemCondition: `${SCHEMA_ORG}/NewCondition`,
+                availability: p.stock > 0 ? `${SCHEMA_ORG}/InStock` : `${SCHEMA_ORG}/OutOfStock`,
+              },
+              ...(Number(p.reviews_count || 0) > 0 && Number(p.rating || 0) > 0
+                ? {
+                    aggregateRating: {
+                      "@type": "AggregateRating",
+                      ratingValue: Number(Number(p.rating).toFixed(1)),
+                      reviewCount: Number(p.reviews_count),
+                    },
+                  }
+                : {}),
+            },
+            {
+              "@type": "BreadcrumbList",
+              itemListElement: [
+                {
+                  "@type": "ListItem",
+                  position: 1,
+                  name: "Home",
+                  item: typeof window !== "undefined" ? `${window.location.origin}/` : "/",
                 },
-              }
-            : {}),
+                ...(p.category
+                  ? [
+                      {
+                        "@type": "ListItem",
+                        position: 2,
+                        name: p.category,
+                        item:
+                          typeof window !== "undefined"
+                            ? `${window.location.origin}${categoryPath(p.category)}`
+                            : categoryPath(p.category),
+                      },
+                      { "@type": "ListItem", position: 3, name: p.name, item: canonicalUrl },
+                    ]
+                  : [{ "@type": "ListItem", position: 2, name: p.name, item: canonicalUrl }]),
+              ],
+            },
+          ],
         }}
       />
     <div className="min-h-screen bg-white">
@@ -1689,7 +1845,7 @@ export function ProductDetail() {
                     <Truck size={13} className="text-vibe" /> Nationwide Delivery
                   </span>
                   <span className="inline-flex items-center gap-1">
-                    <RotateCcw size={13} className="text-vibe" /> 7-Day Returns
+                    <RotateCcw size={13} className="text-vibe" /> 2-Day (48h) Returns
                   </span>
                   <span className="inline-flex items-center gap-1">
                     <ShieldCheck size={13} className="text-vibe" /> COD Ready
@@ -2580,6 +2736,15 @@ export function Checkout() {
     submittingRef.current = true;
     setSubmitting(true);
     try {
+      const addrCheck = validateAddressPattern(form.street_address);
+      if (addrCheck.level === "error") {
+        setSubmitting(false);
+        return notify(addrCheck.missing[0] || "Please enter a valid delivery address.", "error");
+      }
+      if (!validatePakistanPostalCode(form.postal_code).valid) {
+        setSubmitting(false);
+        return notify("Pakistan postal code must be 5 digits (or leave it blank).", "error");
+      }
       const orderBody = {
         ...form,
         payment_method: payment,
@@ -2765,13 +2930,28 @@ export function Checkout() {
                 />
                 {form.street_address.trim().length > 0 && (() => {
                   const check = validateAddressPattern(form.street_address);
-                  return check.valid ? (
-                    <span className="mt-1 block text-[10px] font-bold text-emerald-600">
-                      Address format looks complete for courier dispatch.
-                    </span>
-                  ) : (
-                    <span className="mt-1 block text-[10px] font-bold text-amber-600">
-                      Add: {check.missing.join(", ")}
+                  if (!check.valid) {
+                    return (
+                      <span
+                        className={`mt-1 block text-[10px] font-bold ${
+                          check.level === "error" ? "text-red-600" : "text-amber-600"
+                        }`}
+                      >
+                        {check.level === "error" ? "Invalid: " : "Tip — add: "}
+                        {check.missing.join(" · ")}
+                      </span>
+                    );
+                  }
+                  return (
+                    <span className="mt-1 block space-y-0.5 text-[10px] font-bold">
+                      <span className="block text-emerald-600">
+                        ✓ {check.styleLabel} — ready for courier dispatch.
+                      </span>
+                      {check.warnings?.map((w) => (
+                        <span key={w} className="block text-amber-600">
+                          {w}
+                        </span>
+                      ))}
                     </span>
                   );
                 })()}
@@ -2805,9 +2985,14 @@ export function Checkout() {
                 <input
                   value={form.postal_code}
                   onChange={(e) => setForm({ ...form, postal_code: e.target.value })}
-                  placeholder="Optional (e.g. 75500)"
+                  placeholder="Optional (e.g. 54770)"
                   className="mt-2 w-full rounded-lg border border-[#e8e1ee] px-4 py-3 text-sm font-normal outline-none focus:border-vibe"
                 />
+                {form.postal_code.trim() && !validatePakistanPostalCode(form.postal_code).valid && (
+                  <span className="mt-1 block text-[10px] font-bold text-amber-600">
+                    Pakistan postal codes are 5 digits (or leave blank).
+                  </span>
+                )}
               </label>
 
               <label className="block text-xs font-bold sm:col-span-2">

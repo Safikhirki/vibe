@@ -31,39 +31,60 @@ function formatKarachiTimestamp(date = new Date()) {
   return `${map.year}${map.month}${map.day}${hour}${map.minute}${map.second}`;
 }
 
-export function isGatewayConfigured(gateway) {
-  if (!GATEWAY_METHODS.has(gateway)) return false;
-  if (gateway === "safepay") {
-    return Boolean(
-      (process.env.SAFEPAY_API_KEY || "").trim() &&
-        (process.env.SAFEPAY_WEBHOOK_SECRET || "").trim()
-    );
+export function resolveGatewayConfig(gateway, loadedConfig = null, { allowDisabledDb = false } = {}) {
+  const gw = String(gateway || "").trim().toLowerCase();
+  const useDb = Boolean(loadedConfig && (loadedConfig.enabled || allowDisabledDb));
+  const dbCfg = useDb && loadedConfig.config && typeof loadedConfig.config === "object" ? loadedConfig.config : {};
+  const dbSec = useDb && loadedConfig.secrets && typeof loadedConfig.secrets === "object" ? loadedConfig.secrets : {};
+  const dbLive = Boolean(loadedConfig?.enabled) && loadedConfig?.mode === "live";
+
+  if (gw === "safepay") {
+    return {
+      source: useDb && (dbSec.secret_key || dbCfg.public_key || dbSec.webhook_secret) ? "db" : "env",
+      apiKey: String(dbSec.secret_key || dbCfg.public_key || process.env.SAFEPAY_API_KEY || "").trim(),
+      webhookSecret: String(dbSec.webhook_secret || process.env.SAFEPAY_WEBHOOK_SECRET || "").trim(),
+      isProd: loadedConfig?.enabled ? dbLive : process.env.SAFEPAY_ENV === "production",
+    };
   }
-  if (gateway === "jazzcash") {
-    return Boolean(
-      (process.env.JAZZCASH_MERCHANT_ID || "").trim() &&
-        (process.env.JAZZCASH_INTEGRITY_SALT || "").trim()
-    );
+  if (gw === "jazzcash") {
+    return {
+      source: useDb && (dbCfg.merchant_id || dbSec.integrity_salt) ? "db" : "env",
+      merchantId: String(dbCfg.merchant_id || process.env.JAZZCASH_MERCHANT_ID || "").trim(),
+      password: String(dbSec.password || process.env.JAZZCASH_PASSWORD || "").trim(),
+      integritySalt: String(dbSec.integrity_salt || process.env.JAZZCASH_INTEGRITY_SALT || "").trim(),
+      returnUrl: String(dbCfg.return_url || "").trim(),
+      isProd: loadedConfig?.enabled ? dbLive : process.env.JAZZCASH_ENV === "production",
+    };
   }
-  if (gateway === "easypaisa") {
-    return Boolean(
-      (process.env.EASYPAISA_STORE_ID || "").trim() &&
-        (process.env.EASYPAISA_HASH_KEY || "").trim()
-    );
+  if (gw === "easypaisa") {
+    return {
+      source: useDb && (dbCfg.store_id || dbSec.hash_key) ? "db" : "env",
+      storeId: String(dbCfg.store_id || process.env.EASYPAISA_STORE_ID || "").trim(),
+      hashKey: String(dbSec.hash_key || process.env.EASYPAISA_HASH_KEY || "").trim(),
+      isProd: loadedConfig?.enabled ? dbLive : process.env.EASYPAISA_ENV === "production",
+    };
   }
+  return null;
+}
+
+export function isGatewayConfigured(gateway, loadedConfig = null) {
+  const gw = String(gateway || "").trim().toLowerCase();
+  if (!GATEWAY_METHODS.has(gw)) return false;
+  const cfg = resolveGatewayConfig(gw, loadedConfig);
+  if (!cfg) return false;
+  if (gw === "safepay") return Boolean(cfg.apiKey && cfg.webhookSecret);
+  if (gw === "jazzcash") return Boolean(cfg.merchantId && cfg.integritySalt);
+  if (gw === "easypaisa") return Boolean(cfg.storeId && cfg.hashKey);
   return false;
 }
 
-export function getGatewayWebhookSecret(gateway) {
-  if (gateway === "safepay" && process.env.SAFEPAY_WEBHOOK_SECRET) {
-    return process.env.SAFEPAY_WEBHOOK_SECRET.trim();
-  }
-  if (gateway === "jazzcash" && process.env.JAZZCASH_INTEGRITY_SALT) {
-    return process.env.JAZZCASH_INTEGRITY_SALT.trim();
-  }
-  if (gateway === "easypaisa" && process.env.EASYPAISA_HASH_KEY) {
-    return process.env.EASYPAISA_HASH_KEY.trim();
-  }
+export function getGatewayWebhookSecret(gateway, loadedConfig = null) {
+  const gw = String(gateway || "").trim().toLowerCase();
+  const cfg = resolveGatewayConfig(gw, loadedConfig, { allowDisabledDb: true });
+  if (!cfg) return "";
+  if (gw === "safepay") return cfg.webhookSecret;
+  if (gw === "jazzcash") return cfg.integritySalt;
+  if (gw === "easypaisa") return cfg.hashKey;
   return "";
 }
 
@@ -277,13 +298,13 @@ function verifyEasypaisaWebhook({ rawBody, headers, body, secret }) {
   return { valid: true };
 }
 
-export function verifyGatewayWebhook({ gateway, rawBody, headers, body }) {
+export function verifyGatewayWebhook({ gateway, rawBody, headers, body, loadedConfig = null }) {
   const gw = String(gateway || "").trim().toLowerCase();
   if (!GATEWAY_METHODS.has(gw)) {
     return { valid: false, reason: "Unsupported payment gateway." };
   }
 
-  const secret = getGatewayWebhookSecret(gw);
+  const secret = getGatewayWebhookSecret(gw, loadedConfig);
   if (!secret) {
     return { valid: false, reason: "Webhook secret not configured." };
   }
@@ -294,7 +315,7 @@ export function verifyGatewayWebhook({ gateway, rawBody, headers, body }) {
     vibeSandboxSig &&
     process.env.NODE_ENV === "development" &&
     process.env.ENABLE_PAYMENT_SANDBOX === "true" &&
-    !isGatewayConfigured(gw)
+    !isGatewayConfigured(gw, loadedConfig)
   ) {
     const payloadStr =
       typeof rawBody === "string" && rawBody.length > 0
@@ -319,12 +340,13 @@ export function verifyGatewayWebhook({ gateway, rawBody, headers, body }) {
   return { valid: false, reason: "Unsupported payment gateway." };
 }
 
-export async function createGatewayCheckoutSession({ order, method }) {
+export async function createGatewayCheckoutSession({ order, method, loadedConfig = null }) {
   const gateway = String(method || "").toLowerCase();
   if (!GATEWAY_METHODS.has(gateway)) {
     throw new Error(`Unsupported payment gateway: ${gateway}`);
   }
 
+  const cfg = resolveGatewayConfig(gateway, loadedConfig);
   const appBase = getAppBaseUrl();
   const redirectUrl = `${appBase}/account?payment_return=1&order=${encodeURIComponent(
     order.order_number
@@ -334,8 +356,8 @@ export async function createGatewayCheckoutSession({ order, method }) {
     .toString("hex")}`;
 
   // 1. Safepay Order Tracker API
-  if (gateway === "safepay" && isGatewayConfigured("safepay")) {
-    const isProd = process.env.SAFEPAY_ENV === "production";
+  if (gateway === "safepay" && isGatewayConfigured("safepay", loadedConfig)) {
+    const isProd = cfg.isProd;
     const baseUrl = isProd
       ? "https://api.getsafepay.com"
       : "https://sandbox.api.getsafepay.com";
@@ -344,10 +366,10 @@ export async function createGatewayCheckoutSession({ order, method }) {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "X-SFPY-MERCHANT-SECRET": process.env.SAFEPAY_API_KEY.trim(),
+        "X-SFPY-MERCHANT-SECRET": cfg.apiKey,
       },
       body: JSON.stringify({
-        client: process.env.SAFEPAY_API_KEY.trim(),
+        client: cfg.apiKey,
         amount: Number(order.total_amount),
         currency: "PKR",
         environment: isProd ? "production" : "sandbox",
@@ -376,8 +398,8 @@ export async function createGatewayCheckoutSession({ order, method }) {
   }
 
   // 2. JazzCash Hosted Checkout (signed POST form payload, amount in paisa)
-  if (gateway === "jazzcash" && isGatewayConfigured("jazzcash")) {
-    const isProd = process.env.JAZZCASH_ENV === "production";
+  if (gateway === "jazzcash" && isGatewayConfigured("jazzcash", loadedConfig)) {
+    const isProd = cfg.isProd;
     const now = new Date();
     const expiry = new Date(now.getTime() + 60 * 60 * 1000);
     const txnRefNo = `T${formatKarachiTimestamp(now)}${crypto
@@ -385,13 +407,18 @@ export async function createGatewayCheckoutSession({ order, method }) {
       .toString("hex")
       .toUpperCase()}`.slice(0, 20);
     const amountPaisa = String(Math.round(Number(order.total_amount) * 100));
+    const jcReturnUrl = cfg.returnUrl
+      ? /^https?:\/\//i.test(cfg.returnUrl)
+        ? cfg.returnUrl
+        : `${appBase}${cfg.returnUrl.startsWith("/") ? "" : "/"}${cfg.returnUrl}`
+      : redirectUrl;
 
     const fields = {
       pp_Version: "1.1",
       pp_TxnType: "",
       pp_Language: "EN",
-      pp_MerchantID: process.env.JAZZCASH_MERCHANT_ID.trim(),
-      pp_Password: String(process.env.JAZZCASH_PASSWORD || "").trim(),
+      pp_MerchantID: cfg.merchantId,
+      pp_Password: cfg.password,
       pp_TxnRefNo: txnRefNo,
       pp_Amount: amountPaisa,
       pp_TxnCurrency: "PKR",
@@ -399,13 +426,10 @@ export async function createGatewayCheckoutSession({ order, method }) {
       pp_TxnExpiryDateTime: formatKarachiTimestamp(expiry),
       pp_BillReference: String(order.order_number).replace(/[^A-Za-z0-9]/g, "").slice(0, 20),
       pp_Description: `Vibe It order ${order.order_number}`.slice(0, 200),
-      pp_ReturnURL: redirectUrl,
+      pp_ReturnURL: jcReturnUrl,
     };
 
-    fields.pp_SecureHash = computeJazzCashSecureHash(
-      fields,
-      process.env.JAZZCASH_INTEGRITY_SALT.trim()
-    );
+    fields.pp_SecureHash = computeJazzCashSecureHash(fields, cfg.integritySalt);
 
     const checkoutUrl = isProd
       ? "https://payments.jazzcash.com.pk/CustomerPortal/transactionmanagement/merchantform/"
@@ -422,13 +446,13 @@ export async function createGatewayCheckoutSession({ order, method }) {
   }
 
   // 3. Easypaisa Hosted Checkout (signed POST form payload)
-  if (gateway === "easypaisa" && isGatewayConfigured("easypaisa")) {
-    const isProd = process.env.EASYPAISA_ENV === "production";
+  if (gateway === "easypaisa" && isGatewayConfigured("easypaisa", loadedConfig)) {
+    const isProd = cfg.isProd;
     const expiry = new Date(Date.now() + 60 * 60 * 1000);
     const orderRefNum = String(order.order_number);
 
     const fields = {
-      storeId: process.env.EASYPAISA_STORE_ID.trim(),
+      storeId: cfg.storeId,
       amount: Number(order.total_amount).toFixed(2),
       postBackURL: redirectUrl,
       orderRefNum,
@@ -436,10 +460,7 @@ export async function createGatewayCheckoutSession({ order, method }) {
       autoRedirect: "1",
     };
 
-    fields.merchantHashedReq = computeEasypaisaHash(
-      fields,
-      process.env.EASYPAISA_HASH_KEY.trim()
-    );
+    fields.merchantHashedReq = computeEasypaisaHash(fields, cfg.hashKey);
 
     const checkoutUrl = isProd
       ? "https://easypay.easypaisa.com.pk/easypay/Index.jsf"
@@ -456,7 +477,7 @@ export async function createGatewayCheckoutSession({ order, method }) {
   }
 
   // In production, require configured merchant credentials
-  if (process.env.NODE_ENV === "production" && !isGatewayConfigured(gateway)) {
+  if (process.env.NODE_ENV === "production" && !isGatewayConfigured(gateway, loadedConfig)) {
     throw new Error(
       `Payment gateway "${gateway}" is not configured for production.`
     );

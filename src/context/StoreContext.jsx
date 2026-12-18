@@ -14,9 +14,12 @@ const INITIAL_PRODUCTS = [
 
 const StoreContext = createContext(null);
 
+const USE_DEMO_FALLBACK = import.meta.env.VITE_ENABLE_DEMO_FALLBACK === "true";
+
 export function StoreProvider({ children }) {
-  const [products, setProducts] = useState(INITIAL_PRODUCTS);
-  const [loadingProducts, setLoadingProducts] = useState(false);
+  const [products, setProducts] = useState(USE_DEMO_FALLBACK ? INITIAL_PRODUCTS : []);
+  const [loadingProducts, setLoadingProducts] = useState(true);
+  const [productsError, setProductsError] = useState("");
 
   const [user, setUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -70,12 +73,21 @@ export function StoreProvider({ children }) {
   const refreshProducts = useCallback(async () => {
     try {
       setLoadingProducts(true);
+      setProductsError("");
       const data = await apiFetch("/api/products?limit=48");
-      if (Array.isArray(data.products) && data.products.length > 0) {
-        setProducts(data.products);
+      if (Array.isArray(data.products)) {
+        setProducts(
+          data.products.length > 0
+            ? data.products
+            : USE_DEMO_FALLBACK
+            ? INITIAL_PRODUCTS
+            : []
+        );
       }
     } catch (err) {
       console.error("Failed to fetch products:", err);
+      setProductsError(err?.message || "Could not load products right now.");
+      if (!USE_DEMO_FALLBACK) setProducts([]);
     } finally {
       setLoadingProducts(false);
     }
@@ -449,6 +461,7 @@ export function StoreProvider({ children }) {
       value={{
         products,
         loadingProducts,
+        productsError,
         refreshProducts,
         user,
         setUser,

@@ -252,7 +252,30 @@ export function AccountPage() {
           navigate("/admin");
         }
       } else if (mode === "register") {
-        await register(authForm);
+        const cleanPhone = String(authForm.phone || "").trim();
+        if (cleanPhone) {
+          const digits = cleanPhone.replace(/\D/g, "");
+          if (digits.length < 10 || digits.length > 13) {
+            notify("Please enter a valid Pakistani phone number (e.g. +92 300 1234567).", "error");
+            setBusy(false);
+            return;
+          }
+        }
+        const hasAddrInput = Boolean(authAddr.house.trim() || authAddr.street.trim());
+        const joinedAddr = hasAddrInput ? joinAddressParts(authAddr) : "";
+        if (hasAddrInput) {
+          const addrCheck = validateAddressPattern(joinedAddr);
+          if (!addrCheck.valid && addrCheck.level === "error") {
+            notify(addrCheck.missing[0] || "Please enter a valid delivery address.", "error");
+            setBusy(false);
+            return;
+          }
+        }
+        await register({
+          ...authForm,
+          phone: cleanPhone,
+          address: joinedAddr,
+        });
       }
     } catch (err) {
       notify(err.message, "error");
@@ -349,9 +372,30 @@ export function AccountPage() {
 
   const handleProfileSave = async (e) => {
     e.preventDefault();
+    const cleanPhone = String(profileForm.phone || "").trim();
+    if (cleanPhone) {
+      const digits = cleanPhone.replace(/\D/g, "");
+      if (digits.length < 10 || digits.length > 13) {
+        notify("Please enter a valid Pakistani phone number (10-13 digits).", "error");
+        return;
+      }
+    }
+    const hasAddrInput = Boolean(profileAddr.house.trim() || profileAddr.street.trim());
+    const joinedAddr = hasAddrInput ? joinAddressParts(profileAddr) : "";
+    if (hasAddrInput) {
+      const addrCheck = validateAddressPattern(joinedAddr);
+      if (!addrCheck.valid && addrCheck.level === "error") {
+        notify(addrCheck.missing[0] || "Please enter a valid delivery address.", "error");
+        return;
+      }
+    }
     setBusy(true);
     try {
-      await updateProfile(profileForm);
+      await updateProfile({
+        ...profileForm,
+        phone: cleanPhone,
+        address: joinedAddr,
+      });
     } catch (err) {
       notify(err.message, "error");
     } finally {
@@ -648,59 +692,98 @@ export function AccountPage() {
 
                   {mode === "register" && (
                     <>
-                      <div className="grid gap-3 sm:grid-cols-2">
+                      <label className="block text-xs font-bold">
+                        Phone
+                        <input
+                          maxLength={30}
+                          value={authForm.phone}
+                          onChange={(e) => setAuthForm({ ...authForm, phone: e.target.value })}
+                          placeholder="+92 300 1234567"
+                          className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] px-3.5 py-2.5 text-sm font-normal outline-none focus:border-vibe"
+                        />
+                      </label>
+
+                      <div className="space-y-3 border-t border-[#eee8f3] pt-4">
+                        <div>
+                          <p className="text-xs font-extrabold text-ink">Shipping Address</p>
+                          <p className="mt-1 text-[11px] font-medium text-[#7c7386]">
+                            {ADDRESS_PATTERN_HINT}
+                          </p>
+                          {(authAddr.house || authAddr.street) && (() => {
+                            const check = validateAddressPattern(joinAddressParts(authAddr));
+                            if (!check.valid) {
+                              return (
+                                <p
+                                  className={`mt-1 text-[10px] font-bold ${
+                                    check.level === "error" ? "text-red-600" : "text-amber-600"
+                                  }`}
+                                >
+                                  {check.level === "error" ? "Invalid: " : "Tip — add: "}
+                                  {check.missing.join(" · ")}
+                                </p>
+                              );
+                            }
+                            return (
+                              <div className="mt-1 space-y-0.5 text-[10px] font-bold">
+                                <p className="text-emerald-600">
+                                  ✓ {check.styleLabel} — verified for faster courier delivery.
+                                </p>
+                                {check.warnings?.map((w) => (
+                                  <p key={w} className="text-amber-600">
+                                    {w}
+                                  </p>
+                                ))}
+                              </div>
+                            );
+                          })()}
+                        </div>
+
                         <label className="block text-xs font-bold">
-                          Phone
-                          <input
-                            maxLength={30}
-                            value={authForm.phone}
-                            onChange={(e) => setAuthForm({ ...authForm, phone: e.target.value })}
-                            placeholder="+92 300 1234567"
-                            className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] px-3.5 py-2.5 text-sm font-normal outline-none focus:border-vibe"
-                          />
-                        </label>
-                        <label className="block text-xs font-bold">
-                          City
+                          House #
                           <input
                             maxLength={80}
-                            value={authForm.city}
-                            onChange={(e) => setAuthForm({ ...authForm, city: e.target.value })}
-                            placeholder="Karachi"
+                            value={authAddr.house}
+                            onChange={(e) => {
+                              const next = { ...authAddr, house: e.target.value };
+                              setAuthAddr(next);
+                              setAuthForm({ ...authForm, address: joinAddressParts(next) });
+                            }}
+                            placeholder="House #"
                             className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] px-3.5 py-2.5 text-sm font-normal outline-none focus:border-vibe"
                           />
                         </label>
-                      </div>
-                      <div className="space-y-3">
-                        <div className="grid gap-3 sm:grid-cols-2">
-                          <label className="block text-xs font-bold">
-                            House #
-                            <input
-                              maxLength={80}
-                              value={authAddr.house}
-                              onChange={(e) => {
-                                const next = { ...authAddr, house: e.target.value };
-                                setAuthAddr(next);
-                                setAuthForm({ ...authForm, address: joinAddressParts(next) });
-                              }}
-                              placeholder="House #"
-                              className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] px-3.5 py-2.5 text-sm font-normal outline-none focus:border-vibe"
-                            />
-                          </label>
-                          <label className="block text-xs font-bold">
-                            Street
-                            <input
-                              maxLength={140}
-                              value={authAddr.street}
-                              onChange={(e) => {
-                                const next = { ...authAddr, street: e.target.value };
-                                setAuthAddr(next);
-                                setAuthForm({ ...authForm, address: joinAddressParts(next) });
-                              }}
-                              placeholder="Street / Sector / Block"
-                              className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] px-3.5 py-2.5 text-sm font-normal outline-none focus:border-vibe"
-                            />
-                          </label>
-                        </div>
+
+                        <label className="block text-xs font-bold">
+                          Street
+                          <input
+                            maxLength={140}
+                            value={authAddr.street}
+                            onChange={(e) => {
+                              const next = { ...authAddr, street: e.target.value };
+                              setAuthAddr(next);
+                              setAuthForm({ ...authForm, address: joinAddressParts(next) });
+                            }}
+                            placeholder="Street / Sector / Block"
+                            className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] px-3.5 py-2.5 text-sm font-normal outline-none focus:border-vibe"
+                          />
+                        </label>
+
+                        <label className="block text-xs font-bold">
+                          City
+                          <select
+                            value={authForm.city || ""}
+                            onChange={(e) => setAuthForm({ ...authForm, city: e.target.value })}
+                            className="mt-1.5 w-full rounded-lg border border-[#e8e1ee] bg-white px-3.5 py-2.5 text-sm font-normal outline-none focus:border-vibe"
+                          >
+                            <option value="">Select city</option>
+                            {PAKISTAN_CITIES.map((city) => (
+                              <option key={city} value={city}>
+                                {city}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+
                         <label className="block text-xs font-bold">
                           Province
                           <select
@@ -788,14 +871,29 @@ export function AccountPage() {
             </p>
             {(profileAddr.house || profileAddr.street) && (() => {
               const check = validateAddressPattern(joinAddressParts(profileAddr));
-              return check.valid ? (
-                <p className="mt-1 text-[10px] font-bold text-emerald-600">
-                  Address pattern verified for faster courier delivery.
-                </p>
-              ) : (
-                <p className="mt-1 text-[10px] font-bold text-amber-600">
-                  Tip — missing: {check.missing.join(", ")}
-                </p>
+              if (!check.valid) {
+                return (
+                  <p
+                    className={`mt-1 text-[10px] font-bold ${
+                      check.level === "error" ? "text-red-600" : "text-amber-600"
+                    }`}
+                  >
+                    {check.level === "error" ? "Invalid: " : "Tip — add: "}
+                    {check.missing.join(" · ")}
+                  </p>
+                );
+              }
+              return (
+                <div className="mt-1 space-y-0.5 text-[10px] font-bold">
+                  <p className="text-emerald-600">
+                    ✓ {check.styleLabel} — verified for faster courier delivery.
+                  </p>
+                  {check.warnings?.map((w) => (
+                    <p key={w} className="text-amber-600">
+                      {w}
+                    </p>
+                  ))}
+                </div>
               );
             })()}
             <div className="mt-4 space-y-3">
