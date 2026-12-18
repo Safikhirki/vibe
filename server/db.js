@@ -20,6 +20,15 @@ const { Pool } = pg;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MIGRATIONS_DIR = path.join(__dirname, "migrations");
 
+const poolResilience = {
+  max: 10,
+  idleTimeoutMillis: 30000,
+  connectionTimeoutMillis: 5000,
+  query_timeout: 15000,
+  keepAlive: true,
+  keepAliveInitialDelayMillis: 10000,
+};
+
 const poolConfig = process.env.DATABASE_URL
   ? {
       connectionString: process.env.DATABASE_URL,
@@ -27,7 +36,7 @@ const poolConfig = process.env.DATABASE_URL
         process.env.PGSSLMODE === "require"
           ? { rejectUnauthorized: false }
           : undefined,
-      max: 10,
+      ...poolResilience,
     }
   : {
       host: process.env.PGHOST || "127.0.0.1",
@@ -35,7 +44,7 @@ const poolConfig = process.env.DATABASE_URL
       database: process.env.PGDATABASE || "vibe_pk",
       user: process.env.PGUSER || "vibe",
       password: process.env.PGPASSWORD,
-      max: 10,
+      ...poolResilience,
     };
 
 export const pool = new Pool(poolConfig);

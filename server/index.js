@@ -226,6 +226,31 @@ if (process.env.TRUST_PROXY) {
 
 app.use(requestIdMiddleware);
 app.use(createHelmetMiddleware());
+
+// Health check before rate-limit / CSRF / session middleware so Docker healthchecks never throttle or hang
+app.get(
+  "/api/health",
+  validate({ query: emptyQuerySchema }),
+  async (req, res) => {
+    try {
+      await pool.query("SELECT 1");
+      res.json({
+        ok: true,
+        database: "postgresql",
+        service: "vibe-pk-api",
+        timestamp: new Date().toISOString(),
+      });
+    } catch (err) {
+      logServerError(req, "health_check", err);
+      res.status(500).json({
+        ok: false,
+        error: "Service temporarily unavailable.",
+        requestId: req.requestId,
+      });
+    }
+  }
+);
+
 app.use("/api", corsMiddleware);
 app.use("/api", apiBaselineLimiter);
 app.use(
@@ -308,29 +333,6 @@ async function resolveCategoryId(clientOrPool, categoryName) {
   return created.rows[0].id;
 }
 
-// Health check (never leaks internal DB error messages)
-app.get(
-  "/api/health",
-  validate({ query: emptyQuerySchema }),
-  async (req, res) => {
-    try {
-      await pool.query("SELECT 1");
-      res.json({
-        ok: true,
-        database: "postgresql",
-        service: "vibe-pk-api",
-        timestamp: new Date().toISOString(),
-      });
-    } catch (err) {
-      logServerError(req, "health_check", err);
-      res.status(500).json({
-        ok: false,
-        error: "Service temporarily unavailable.",
-        requestId: req.requestId,
-      });
-    }
-  }
-);
 
 // ================= AUTH, SESSIONS, EMAIL VERIFICATION, PASSWORD RESET & 2FA =================
 app.get(
