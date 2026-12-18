@@ -2851,8 +2851,15 @@ app.get(
       res.json({
         invoice: {
           ...formatOrderRow(access.row),
-          store_name: "Vibe It",
-          store_email: "hello@vibeit.pk",
+          store_name: process.env.STORE_NAME || "Vibe It",
+          store_email: process.env.STORE_RETURN_EMAIL || "hello@vibeit.pk",
+          ship_from: {
+            name: process.env.STORE_RETURN_NAME || "Vibe It Retail",
+            address: process.env.STORE_RETURN_ADDRESS || "Gulberg III, Main Boulevard",
+            city: process.env.STORE_RETURN_CITY || "Lahore, Pakistan",
+            phone: process.env.STORE_RETURN_PHONE || "+92 300 8423000",
+            email: process.env.STORE_RETURN_EMAIL || "hello@vibeit.pk",
+          },
           currency: "PKR",
         },
       });

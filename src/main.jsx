@@ -90,8 +90,10 @@ function App() {
       <BrowserRouter>
         <ScrollToTop />
         <Analytics />
-        <Header />
-        <ToastBanner />
+        <div className="print:hidden">
+          <Header />
+          <ToastBanner />
+        </div>
         <AppErrorBoundary>
           <Routes>
             <Route path="/" element={<Home />} />
@@ -124,7 +126,9 @@ function App() {
             />
           </Routes>
         </AppErrorBoundary>
-        <Footer />
+        <div className="print:hidden">
+          <Footer />
+        </div>
       </BrowserRouter>
     </StoreProvider>
   );

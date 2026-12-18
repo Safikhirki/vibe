@@ -42,6 +42,12 @@ export function InvoicePage() {
     loadInvoice();
   }, [orderNumber]);
 
+  useEffect(() => {
+    if (invoice?.order_number) {
+      document.title = `Invoice ${invoice.order_number} — Vibe It`;
+    }
+  }, [invoice?.order_number]);
+
   if (loading) {
     return (
       <main className="mx-auto max-w-3xl px-5 py-14 text-center text-sm text-[#68636e]">
@@ -81,8 +87,16 @@ export function InvoicePage() {
     );
   }
 
+  const shipFrom = invoice.ship_from || {
+    name: "Vibe It Retail",
+    address: "Gulberg III, Main Boulevard",
+    city: "Lahore, Pakistan",
+    phone: "+92 300 8423000",
+    email: invoice.store_email || "hello@vibeit.pk",
+  };
+
   return (
-    <main className="mx-auto max-w-3xl px-5 py-10">
+    <main className="mx-auto max-w-3xl px-5 py-10 print:max-w-none print:p-0">
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3 print:hidden">
         <Link
           to="/account"
@@ -157,6 +171,17 @@ export function InvoicePage() {
                 Tracking #: <b className="text-ink">{invoice.tracking_number}</b>
               </p>
             )}
+
+            <div className="mt-4 border-t border-[#f0eaf6] pt-3">
+              <p className="font-extrabold uppercase tracking-wider text-[#888]">
+                Ship From / Returns
+              </p>
+              <p className="mt-1.5 font-bold text-ink">{shipFrom.name}</p>
+              <p className="text-[#68636e]">{shipFrom.address}</p>
+              <p className="text-[#68636e]">{shipFrom.city}</p>
+              <p className="mt-0.5 text-[#68636e]">{shipFrom.phone}</p>
+              <p className="text-[#68636e]">{shipFrom.email}</p>
+            </div>
           </div>
         </div>
 

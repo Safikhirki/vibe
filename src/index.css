@@ -107,3 +107,16 @@
   0% { opacity: 0; transform: perspective(200px) rotateY(-90deg) scale(0.8); }
   100% { opacity: 1; transform: perspective(200px) rotateY(0deg) scale(1); }
 }
+
+@media print {
+  @page {
+    size: A4;
+    margin: 12mm;
+  }
+  html,
+  body {
+    background: #ffffff !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}
