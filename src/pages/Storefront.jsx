@@ -1727,22 +1727,31 @@ export function ProductDetail() {
                     <h1 className="font-display text-2xl font-extrabold leading-tight tracking-tight text-ink sm:text-3xl lg:text-4xl">
                       {p.name}
                     </h1>
-                    <a
-                      href="#customer-reviews"
-                      className="mt-1.5 inline-flex items-center gap-1.5 text-xs hover:opacity-80"
-                    >
-                      <span className="inline-flex items-center gap-0.5 text-amber-400">
-                        {Array.from({ length: 5 }).map((_, i) => (
-                          <Star
-                            key={i}
-                            size={13}
-                            fill={i < Math.round(Number(p.rating || 5)) ? "currentColor" : "none"}
-                          />
-                        ))}
-                      </span>
-                      <b className="text-ink">{p.rating}</b>
-                      <span className="text-[#8c8495]">({reviews.length || p.reviews_count || 0})</span>
-                    </a>
+                    {Number(reviews.length || p.reviews_count || 0) > 0 && Number(p.rating || 0) > 0 ? (
+                      <a
+                        href="#customer-reviews"
+                        className="mt-1.5 inline-flex items-center gap-1.5 text-xs hover:opacity-80"
+                      >
+                        <span className="inline-flex items-center gap-0.5 text-amber-400">
+                          {Array.from({ length: 5 }).map((_, i) => (
+                            <Star
+                              key={i}
+                              size={13}
+                              fill={i < Math.round(Number(p.rating)) ? "currentColor" : "none"}
+                            />
+                          ))}
+                        </span>
+                        <b className="text-ink">{Number(p.rating).toFixed(1)}</b>
+                        <span className="text-[#8c8495]">({reviews.length || p.reviews_count})</span>
+                      </a>
+                    ) : (
+                      <a
+                        href="#customer-reviews"
+                        className="mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-[#8c8495] hover:text-vibe"
+                      >
+                        No reviews yet
+                      </a>
+                    )}
                   </div>
                   <div className="shrink-0 text-right">
                     <b className="block font-display text-2xl font-extrabold text-vibe sm:text-3xl">

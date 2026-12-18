@@ -4,6 +4,26 @@
 **Scope:** Source review of the current working tree at `/Volumes/ExternalDisk/Development/VIBE`, plus a public-source benchmark of Daraz.pk, Amazon seller guidance, Alibaba seller guidance, and current Google/OpenAI crawler and ecommerce guidance.  
 **Method:** Static code/config review of the worktree as observed during this audit and public documentation review. SEO-related files appeared in the uncommitted worktree during the audit; their current integration state is included below. No tests, build, live-site crawl, browser rendering, Search Console, Merchant Center, CrUX, backlink tools, or production provider checks were run.
 
+## Follow-up verification — remediation snapshot
+
+This section supersedes the original implementation-state findings below for the current working tree. On 18 December 2026, the source and refreshed `VIBE-project.zip` were re-inspected after the P0/P1 remediation. This was a static verification only; the test, lint, and build results below were supplied by the project owner and were not rerun in this pass.
+
+| Area | Current source evidence | Verification |
+|---|---|---|
+| SEO runtime wiring | `server/index.js` imports and mounts `createSeoRouter` before the SPA catch-all and passes `logServerError`; it imports `createSpaSeoHandler` for the final route. | Confirmed in source. |
+| PostgreSQL schema | Product SEO query uses `product_images`, approved `reviews` aggregates, and category join; shop/category sort uses `COALESCE((attributes->>'featured')::boolean, false)`. | Confirmed in source; Postgres integration behavior remains unverified here. |
+| Catalog feeds | JSON and CSV feed queries hydrate primary/gallery images from `product_images`, convert them to absolute URLs, and call `mapGoogleProductCategory`. | Confirmed in source. |
+| Category and indexing behavior | `/category/:slug` is consumed by `Shop`; category SEO and sitemap/llms queries include active-product categories; empty category pages are noindex. Unknown and missing product/category pages resolve as 404/noindex. | Confirmed in source. |
+| Robots/noindex | `robots.txt` disallows `/api/` and `/admin`; utility routes are handled with HTML noindex and `X-Robots-Tag`. | Confirmed in source. |
+| Return and Product data | Policy copy, PDP badge, server metadata, and Organization schema use the 2-day/48-hour policy. Product JSON-LD only emits `aggregateRating` when positive real rating and review count are present. Unverified transit claim and `SearchAction` are absent from the reviewed SEO sources. | Confirmed in source. |
+| Refreshed archive | `VIBE-project.zip` is 682,741 bytes (displayed as 667K); `unzip -t` reported no compressed-data errors. SHA-256 hashes for `server/index.js`, `server/seo.js`, `server/routes/seo.js`, and `src/pages/Storefront.jsx` match the working tree. | Confirmed for the inspected members. |
+
+**Owner-reported checks (not rerun):** `node --check` passed; `npm run lint` passed with 0 errors/warnings; `npm run test:unit` passed 53/53; `npm run build` passed in 1.63s. Docker rebuild and PostgreSQL integration tests were explicitly left for the owner to run.
+
+**Residual UI issue:** `src/pages/Storefront.jsx` still paints five stars when `p.rating` is missing via `Number(p.rating || 5)`, even though Product JSON-LD no longer fabricates an aggregate rating. The adjacent numeric value is `{p.rating}`, so a product without reviews may show five filled stars with a blank rating/count. Remove the fallback or hide the rating block when there are no real reviews before treating the synthetic-rating cleanup as complete.
+
+The original findings, recommendations, and roadmap below document the earlier audit snapshot and should be read as historical context where they conflict with this follow-up. External/live launch evidence and production checks remain outstanding as described in the limitations section.
+
 ## Executive summary
 
 Vibe It already has useful SEO foundations: clean product URLs, product SEO fields, React product JSON-LD, product feeds, sitemap/robots/llms endpoints, and policy content. The biggest issue is the delivery layer: direct requests still receive the generic React shell. Although a new server SEO helper/router was added in the dirty worktree, it is not imported or mounted by `server/index.js`; the live route handlers remain the older implementations. Product titles, Open Graph metadata, canonical URLs, and JSON-LD therefore remain client-side in the effective app path.
